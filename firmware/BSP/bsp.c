@@ -171,6 +171,8 @@ typedef struct {
     bool              fuel_gauge_ok;
     bool              charger_ok;
     bool              ble_ok;
+    bool              lidar_motor_on;
+    bool              boost_desired;
 } bsp_ctx_t;
 
 static bsp_ctx_t bsp_ctx;
@@ -207,6 +209,7 @@ void bsp_init(unsigned int task_priority) {
     /* BQ25896 charger & 5V boost | Periph: I2C1 | Addr: 0x6B | Pins: PB8 SCL, PB9 SDA */
     if (BQ25896_Init(&ctx->charger, &hi2c1) == HAL_OK) {
         (void)BQ25896_DisableWatchdog(&ctx->charger);
+        ctx->boost_desired = true;
         (void)BQ25896_SetBoostMode(&ctx->charger, true);
         ctx->charger_ok = true;
         printf("[BSP] BQ25896 Charger (I2C1 0x%02X): OK (VBUS: %u mV, VBAT: %u mV, Boost 5V: ON)\r\n",
@@ -329,12 +332,13 @@ void bsp_init(unsigned int task_priority) {
     /* YDLIDAR X2 scanner | Periph: USART1, TIM16_CH1 (PA12 PWM) | Pins: PC5 RX */
     if (htim16.Instance != NULL) {
         HAL_TIM_PWM_Start(&htim16, TIM_CHANNEL_1);
-        __HAL_TIM_SET_COMPARE(&htim16, TIM_CHANNEL_1, 65);
+        __HAL_TIM_SET_COMPARE(&htim16, TIM_CHANNEL_1, 0);
     }
+    ctx->lidar_motor_on = false;
     YDLIDAR_X2_Init(&ctx->lidar, &huart1);
     ctx->lidar.angle_offset_deg = BSP_LIDAR_ANGLE_OFFSET_DEG;
     ctx->lidar_ok = true;
-    printf("[BSP] YDLIDAR X2 (USART1): OK\r\n");
+    printf("[BSP] YDLIDAR X2 (USART1): OK (Motor OFF in IDLE)\r\n");
 
     /* --- 5. Wireless & VCP command interfaces --- */
     /* Bluetooth BLE module | Periph: USART3 | Addr: N/A | Pins: PB10 TX, PB11 RX, PA10 BLE_EN */
@@ -893,7 +897,7 @@ static void bsp_process(void) {
 
     /* 5a. LiDAR 360-deg Angular Clustering (Can vs Wall discrimination, every 200 ms) */
     static uint32_t last_lidar_scan_ms = 0;
-    if (ctx->lidar_ok && (int32_t)(now - last_lidar_scan_ms) >= 200) {
+    if (ctx->lidar_ok && ctx->lidar_motor_on && (int32_t)(now - last_lidar_scan_ms) >= 200) {
         last_lidar_scan_ms = now;
         bsp_lidar_cluster_scan(ctx);
     }
@@ -963,6 +967,12 @@ static void bsp_process(void) {
         }
         if (ctx->charger_ok) {
             (void)BQ25896_Update(&ctx->charger);
+            /* Auto re-arm 5V Boost if USB was unplugged after boot (OTG needs a 0->1 transition) */
+            if (ctx->boost_desired && ctx->charger.vbus_status == BQ_VBUS_NONE) {
+                (void)BQ25896_SetBoostMode(&ctx->charger, false);
+                (void)BQ25896_SetBoostMode(&ctx->charger, true);
+                printf("[BSP] USB absent & 5V Boost OFF -> Auto re-arming 5V Boost (OTG)\r\n");
+            }
         }
     }
 
@@ -1214,6 +1224,28 @@ void bsp_motors_coast(void) {
     }
 }
 
+void bsp_motors_set_sleep(bool sleep) {
+    if (sleep) {
+        bsp_motors_coast();
+        HAL_GPIO_WritePin(MOT_nSLEEP_GPIO_Port, MOT_nSLEEP_Pin, GPIO_PIN_RESET);
+    } else {
+        HAL_GPIO_WritePin(MOT_nSLEEP_GPIO_Port, MOT_nSLEEP_Pin, GPIO_PIN_SET);
+    }
+}
+
+void bsp_lidar_set_motor(bool enable) {
+    bsp_ctx_t *ctx = &bsp_ctx;
+    ctx->lidar_motor_on = enable;
+    if (htim16.Instance != NULL) {
+        __HAL_TIM_SET_COMPARE(&htim16, TIM_CHANNEL_1, enable ? 65 : 0);
+    }
+    if (!enable) {
+        ctx->lidar_target_found = false;
+        ctx->lidar_target_dist_mm = 0;
+        ctx->lidar_target_width_mm = 0;
+    }
+}
+
 void bsp_gripper_grab(void) {
     bsp_ctx_t *ctx = &bsp_ctx;
     if (ctx->gripper_ok) {
@@ -1325,6 +1357,43 @@ uint16_t bsp_get_battery_mv(void) {
 uint8_t bsp_get_battery_soc(void) {
     bsp_ctx_t *ctx = &bsp_ctx;
     return ctx->fuel_gauge_ok ? (uint8_t)ctx->fuel_gauge.soc_percent : 0;
+}
+
+void bsp_power_set_boost(bool enable) {
+    bsp_ctx_t *ctx = &bsp_ctx;
+    ctx->boost_desired = enable;
+    if (ctx->charger_ok) {
+        (void)BQ25896_SetBoostMode(&ctx->charger, enable);
+    }
+}
+
+bool bsp_power_is_usb_connected(void) {
+    bsp_ctx_t *ctx = &bsp_ctx;
+    if (!ctx->charger_ok) {
+        return false;
+    }
+    return (ctx->charger.vbus_status == BQ_VBUS_USB_SDP) ||
+           (ctx->charger.vbus_status == BQ_VBUS_ADAPTER) ||
+           (ctx->charger.vbus_status != BQ_VBUS_OTG && ctx->charger.vbus_mv >= 3800);
+}
+
+uint8_t bsp_power_get_charge_status(void) {
+    bsp_ctx_t *ctx = &bsp_ctx;
+    return ctx->charger_ok ? (uint8_t)ctx->charger.charge_status : 0;
+}
+
+uint16_t bsp_power_get_charge_ma(void) {
+    bsp_ctx_t *ctx = &bsp_ctx;
+    return ctx->charger_ok ? ctx->charger.ichg_ma : 0;
+}
+
+void bsp_power_enter_ship_mode(void) {
+    bsp_ctx_t *ctx = &bsp_ctx;
+    ctx->boost_desired = false;
+    if (ctx->charger_ok) {
+        (void)BQ25896_SetBoostMode(&ctx->charger, false);
+        (void)BQ25896_EnterShipMode(&ctx->charger);
+    }
 }
 
 void bsp_ble_send(const char *msg) {

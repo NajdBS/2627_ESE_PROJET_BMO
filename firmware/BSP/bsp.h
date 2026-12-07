@@ -88,6 +88,8 @@ void bsp_motors_set_speed(int16_t left_permille, int16_t right_permille);
 void bsp_motors_set_target_speed(float left_mm_s, float right_mm_s);
 void bsp_motors_brake(void);
 void bsp_motors_coast(void);
+void bsp_motors_set_sleep(bool sleep);
+void bsp_lidar_set_motor(bool enable);
 void bsp_gripper_grab(void);
 void bsp_gripper_release(void);
 void bsp_gripper_set_angle(uint16_t angle_deg);
@@ -133,6 +135,11 @@ void bsp_get_color_raw(uint16_t *r, uint16_t *g, uint16_t *b, uint16_t *c, uint8
 float bsp_get_imu_yaw(void);
 uint16_t bsp_get_battery_mv(void);
 uint8_t bsp_get_battery_soc(void);
+void bsp_power_set_boost(bool enable);
+bool bsp_power_is_usb_connected(void);
+uint8_t bsp_power_get_charge_status(void);
+uint16_t bsp_power_get_charge_ma(void);
+void bsp_power_enter_ship_mode(void);
 void bsp_ble_send(const char *msg);
 
 /* 2D Odometry, LiDAR Wall Auto-Calibration & Closed-Loop Steering */

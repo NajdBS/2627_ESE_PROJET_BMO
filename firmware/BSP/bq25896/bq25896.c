@@ -168,8 +168,8 @@ HAL_StatusTypeDef BQ25896_EnterShipMode(bq25896_t *dev)
         return HAL_ERROR;
     }
 
-    /* Write BATFET_DLY=1 and BATFET_DIS=1 in the same transaction (0x6C) */
-    return BQ25896_WriteReg(dev, BQ25896_REG09, BQ25896_CFG_REG09_SHIP_DLY);
+    /* Write BATFET_DLY=0 and BATFET_DIS=1 in the same transaction (0x64) */
+    return BQ25896_WriteReg(dev, BQ25896_REG09, BQ25896_CFG_REG09_SHIP_NOW);
 }
 
 HAL_StatusTypeDef BQ25896_Update(bq25896_t *dev)

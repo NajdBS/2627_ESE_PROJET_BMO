@@ -37,6 +37,8 @@
 #define APP_DELIVER_TIMEOUT_MS      10000   /* Safety timeout while navigating to sorting zone */
 #define APP_RELEASE_TIMEOUT_MS      4500    /* Safety timeout for backup + turn away */
 #define APP_AVOID_TIMEOUT_MS        4500    /* Safety timeout for backup + turn away from ignored can */
+#define APP_LIDAR_SPINUP_MS         1500    /* LiDAR motor spin-up settle before wall calibration */
+#define APP_POWER_OFF_DELAY_MS      800     /* Delay before cutting BATFET (allows OLED + button release) */
 
 /* =========================================================================
  * SEARCH DISPLAY MODE (Option 2)
@@ -83,6 +85,8 @@ typedef enum {
     APP_STATE_DELIVER,          /* Navigate via 2D odometry to Red or Green sorting zone */
     APP_STATE_RELEASE,          /* Open gripper, back up 15 cm, orient toward arena */
     APP_STATE_AVOID,            /* Ignore Blue/Unknown can: leave in place, back up & turn away */
+    APP_STATE_CHARGING,         /* Standby/USB charging mode (motors/LiDAR/5V OFF, OLED SOC) */
+    APP_STATE_POWER_OFF,        /* Shutting down BATFET (Ship Mode) after short OLED/beep settle */
     APP_STATE_ERROR_LOW_BAT
 } app_state_t;
 
@@ -109,6 +113,7 @@ typedef struct {
     float         release_start_dist_mm;
     float         avoid_target_hdg_deg;
     uint8_t       release_phase;
+    bool          lidar_spinning_up;
 } app_t;
 
 /* Singleton prive de l'application */
@@ -299,11 +304,23 @@ static void app_enter_search(void) {
     app.map_tx_line = 0;
 #endif
     app.lidar_lock_streak = 0;
+    app.lidar_spinning_up = false;
     bsp_motors_coast();
     bsp_gripper_release();
+    bsp_lidar_set_motor(true);
     bsp_neopixel_set_rgb(0, 15, 35);        /* Cyan blue: search mode */
     BMO_Screen_SetFace(APP_SEARCH_FACE);
     bsp_ble_send("[BMO] -> SEARCH\r\n");
+}
+
+static void app_start_mission(uint32_t now) {
+    bsp_motors_set_sleep(false);
+    bsp_power_set_boost(true);
+    bsp_lidar_set_motor(true);
+    bsp_buzzer_play(BSP_SOUND_MATCH_START);
+    app_enter_search();
+    app.lidar_spinning_up = true;
+    app_timer_start(&app.timers, APP_TIMER_STATE, now + APP_LIDAR_SPINUP_MS);
 }
 
 static void app_enter_idle(void) {
@@ -313,11 +330,45 @@ static void app_enter_idle(void) {
     app.map_tx_line = 0;
 #endif
     app.lidar_lock_streak = 0;
+    app.lidar_spinning_up = false;
     bsp_neopixel_clear();
     bsp_gripper_release();
+    bsp_motors_set_sleep(false);
     bsp_motors_coast();
+    bsp_lidar_set_motor(false);
+    bsp_power_set_boost(true);
     BMO_Screen_SetFace(BMO_FACE_NORMAL);
     bsp_ble_send("[BMO] -> IDLE\r\n");
+}
+
+static void app_enter_charging(void) {
+    app_timer_stop(&app.timers, APP_TIMER_STATE);
+    app.state = APP_STATE_CHARGING;
+    app.lidar_lock_streak = 0;
+    app.lidar_spinning_up = false;
+    bsp_motors_set_sleep(true);
+    bsp_gripper_release();
+    bsp_lidar_set_motor(false);
+    bsp_power_set_boost(false);
+    bsp_neopixel_clear();
+    BMO_Screen_SetFace(BMO_FACE_NORMAL);
+    bsp_buzzer_play(BSP_SOUND_BEEP_SHORT);
+    bsp_ble_send("[BMO] -> CHARGING\r\n");
+}
+
+static void app_enter_power_off(uint32_t now) {
+    app_timer_stop(&app.timers, APP_TIMER_STATE);
+    app.state = APP_STATE_POWER_OFF;
+    app.lidar_lock_streak = 0;
+    app.lidar_spinning_up = false;
+    bsp_motors_set_sleep(true);
+    bsp_gripper_release();
+    bsp_lidar_set_motor(false);
+    bsp_power_set_boost(false);
+    bsp_neopixel_clear();
+    BMO_Screen_SetFace(BMO_FACE_NORMAL);
+    bsp_buzzer_play(BSP_SOUND_BEEP_SHORT);
+    app_timer_start(&app.timers, APP_TIMER_STATE, now + APP_POWER_OFF_DELAY_MS);
 }
 
 #if (APP_ENABLE_TERM_MAP != 0)
@@ -328,8 +379,10 @@ static void app_enter_map_view(void) {
     app.log_tick_div = APP_TERM_MAP_PAUSE_TICKS;
     app.map_tx_line = 0;
     app.lidar_lock_streak = 0;
+    app.lidar_spinning_up = false;
     bsp_motors_coast();
     bsp_gripper_release();
+    bsp_lidar_set_motor(true);
     bsp_neopixel_set_rgb(0, 20, 20);        /* Soft teal: passive map viewer */
     BMO_Screen_SetFace(BMO_FACE_LIDAR_RADAR);
 }
@@ -516,6 +569,7 @@ void app_init(unsigned int task_priority) {
     app.step_counter = 0;
     app.log_tick_div = 0;
     app.lidar_lock_streak = 0;
+    app.lidar_spinning_up = false;
     app.color_match_streak = 0;
     app.last_color_candidate = 0;
 
@@ -584,10 +638,28 @@ static void app_handle_event(app_event_t *evt) {
         if (app.state != APP_STATE_ERROR_LOW_BAT) {
             app.state = APP_STATE_ERROR_LOW_BAT;
             bsp_motors_brake();
+            bsp_lidar_set_motor(false);
             bsp_buzzer_play(BSP_SOUND_ERROR);
             bsp_neopixel_set_rgb(40, 0, 0);
             BMO_Screen_SetFace(BMO_FACE_SHOCK);
             BMO_Screen_Update(now);
+        }
+        return;
+    }
+
+    /* 1b. Global PWR button (PA11 / ~QON): Charging mode on USB, Ship Mode on battery */
+    if (evt->type == EVT_BTN_PWR_CLICK) {
+        if (app.state == APP_STATE_CHARGING) {
+            app_enter_idle();
+            printf("[FSM] CHARGING -> IDLE (Wake by PWR button)\r\n");
+        } else if (app.state != APP_STATE_POWER_OFF && app.state != APP_STATE_ERROR_LOW_BAT) {
+            if (bsp_power_is_usb_connected()) {
+                app_enter_charging();
+                printf("[FSM] -> CHARGING (USB connected, PWR pressed)\r\n");
+            } else {
+                app_enter_power_off(now);
+                printf("[FSM] -> POWER_OFF (Battery only, entering Ship Mode in 800 ms)\r\n");
+            }
         }
         return;
     }
@@ -628,6 +700,8 @@ static void app_handle_event(app_event_t *evt) {
         else if (app.state == APP_STATE_DELIVER)        state_str = "DELIVER";
         else if (app.state == APP_STATE_RELEASE)        state_str = "RELEASE";
         else if (app.state == APP_STATE_AVOID)          state_str = "AVOID";
+        else if (app.state == APP_STATE_CHARGING)       state_str = "CHARGE";
+        else if (app.state == APP_STATE_POWER_OFF)      state_str = "OFF";
         else if (app.state == APP_STATE_ERROR_LOW_BAT)  state_str = "LOW_BAT";
 
         /* Live sensor snapshot (shared by OLED UI, 2D radar map, and console logs) */
@@ -665,9 +739,10 @@ static void app_handle_event(app_event_t *evt) {
             case APP_STATE_MAP_VIEW:
 #endif
             case APP_STATE_SEARCH:
-                if (can_found)       snprintf(line, sizeof(line), "%umm @ %ucm", lidar_w, (unsigned)((lidar_d + 5u) / 10u));
-                else if (lidar_d > 0) snprintf(line, sizeof(line), "WALL DETECTED");
-                else                 snprintf(line, sizeof(line), "SEARCHING...");
+                if (app.lidar_spinning_up)  snprintf(line, sizeof(line), "LiDAR spinup...");
+                else if (can_found)         snprintf(line, sizeof(line), "%umm @ %ucm", lidar_w, (unsigned)((lidar_d + 5u) / 10u));
+                else if (lidar_d > 0)       snprintf(line, sizeof(line), "WALL DETECTED");
+                else                        snprintf(line, sizeof(line), "SEARCHING...");
                 break;
             case APP_STATE_APPROACH:
                 if (tof_c < 2000) snprintf(line, sizeof(line), "ToF %umm (<%d)", tof_c, BSP_TOF_GRIPPER_MM);
@@ -695,6 +770,25 @@ static void app_handle_event(app_event_t *evt) {
                 break;
             case APP_STATE_AVOID:
                 snprintf(line, sizeof(line), "Skip %s", app_color_short_str(app.can_color));
+                break;
+            case APP_STATE_CHARGING: {
+                uint8_t soc = bsp_get_battery_soc();
+                uint8_t chg = bsp_power_get_charge_status();
+                uint16_t ma = bsp_power_get_charge_ma();
+                progress = (soc <= 100u) ? soc : 100u;
+                if (chg == 3) {
+                    snprintf(line, sizeof(line), "USB FULL 100%%");
+                } else if (chg == 1 || chg == 2) {
+                    snprintf(line, sizeof(line), "CHG %u%% %umA", soc, ma);
+                } else if (bsp_power_is_usb_connected()) {
+                    snprintf(line, sizeof(line), "USB CHG %u%%", soc);
+                } else {
+                    snprintf(line, sizeof(line), "STANDBY %u%%", soc);
+                }
+                break;
+            }
+            case APP_STATE_POWER_OFF:
+                snprintf(line, sizeof(line), "POWER OFF...");
                 break;
             default:
                 snprintf(line, sizeof(line), "Battery LOW!");
@@ -799,10 +893,8 @@ static void app_handle_event(app_event_t *evt) {
             if (evt->type == EVT_TIMER && evt->data == APP_TIMER_STATE) {
                 BMO_Screen_SetFace(BMO_FACE_NORMAL);
             } else if (app_is_start_event(evt)) {
-                bsp_pose_reset_and_calibrate();
-                bsp_buzzer_play(BSP_SOUND_MATCH_START);
-                app_enter_search();
-                printf("[FSM] IDLE -> SEARCH (Autonomous 360 LiDAR can hunt started)\r\n");
+                app_start_mission(now);
+                printf("[FSM] IDLE -> SEARCH (LiDAR spin-up 1.5s then 360 can hunt)\r\n");
             }
             break;
 
@@ -813,9 +905,7 @@ static void app_handle_event(app_event_t *evt) {
                 app_enter_idle();
                 printf("[FSM] MAP_VIEW -> IDLE\r\n");
             } else if (evt->type == EVT_BLE_CMD && evt->data == BSP_BLE_CMD_START) {
-                bsp_pose_reset_and_calibrate();
-                bsp_buzzer_play(BSP_SOUND_MATCH_START);
-                app_enter_search();
+                app_start_mission(now);
                 printf("[FSM] MAP_VIEW -> SEARCH (Autonomous mission started)\r\n");
             }
             break;
@@ -825,7 +915,11 @@ static void app_handle_event(app_event_t *evt) {
             if (app_is_stop_event(evt)) {
                 app_enter_idle();
                 printf("[FSM] SEARCH -> IDLE (Stopped by user/BLE)\r\n");
-            } else if (evt->type == EVT_LIDAR_TARGET) {
+            } else if (evt->type == EVT_TIMER && evt->data == APP_TIMER_STATE && app.lidar_spinning_up) {
+                app.lidar_spinning_up = false;
+                bsp_pose_reset_and_calibrate();
+                printf("[FSM] SEARCH: LiDAR ready, 360 can hunt active\r\n");
+            } else if (evt->type == EVT_LIDAR_TARGET && !app.lidar_spinning_up) {
                 app.lidar_lock_streak++;
                 if (app.lidar_lock_streak >= APP_LIDAR_LOCK_STREAK) {
                     uint16_t lidar_d = 0;
@@ -936,6 +1030,20 @@ static void app_handle_event(app_event_t *evt) {
                 bsp_motors_brake();
                 app_enter_search();
                 printf("[FSM] AVOID -> SEARCH (Timeout, resuming 360 LiDAR scan)\r\n");
+            }
+            break;
+
+        case APP_STATE_CHARGING:
+            if (app_is_start_event(evt)) {
+                app_enter_idle();
+                printf("[FSM] CHARGING -> IDLE (Wake by user/BLE)\r\n");
+            }
+            break;
+
+        case APP_STATE_POWER_OFF:
+            if (evt->type == EVT_TIMER && evt->data == APP_TIMER_STATE) {
+                printf("[FSM] POWER_OFF -> Cutting BATFET (Ship Mode)\r\n");
+                bsp_power_enter_ship_mode();
             }
             break;
 
