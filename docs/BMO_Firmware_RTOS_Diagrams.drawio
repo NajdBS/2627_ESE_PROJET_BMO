@@ -1,0 +1,512 @@
+<mxfile host="app.diagrams.net" pages="5">
+  <diagram name="1. Architecture FreeRTOS" id="rtos_arch_chart">
+    <mxGraphModel dx="1420" dy="820" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1400" pageHeight="760" background="#FFFFFF" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <!-- Title -->
+        <mxCell id="title1" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#2c3e50;fontColor=#ffffff;fontStyle=1;fontSize=16;strokeColor=#1a252f;" value="Architecture FreeRTOS — Robot BMO (Active Object &amp; BSP)" vertex="1">
+          <mxGeometry x="30" y="20" width="1340" height="45" as="geometry" />
+        </mxCell>
+
+        <!-- Container 1: BSP Layer -->
+        <mxCell id="box_bsp" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=8 8;fillColor=none;strokeColor=#444444;strokeWidth=2;verticalAlign=top;align=left;spacingLeft=15;spacingTop=10;fontStyle=1;fontSize=13;" value="Couche BSP (Matériel &amp; Temps Réel)" vertex="1">
+          <mxGeometry x="30" y="90" width="380" height="580" as="geometry" />
+        </mxCell>
+
+        <mxCell id="task_bsp" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;strokeWidth=2;fontStyle=1;fontSize=12;" value="Tâche BSP (Prio 3 — 100 Hz)&#xa;vTaskDelayUntil(10 ms)&#xa;Capteurs, Odom 2D, PI Vitesse" vertex="1">
+          <mxGeometry x="55" y="140" width="330" height="115" as="geometry" />
+        </mxCell>
+
+        <mxCell id="isr_uart" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;strokeWidth=2;fontStyle=1;fontSize=12;" value="ISRs Comms (NVIC &gt;= 5)&#xa;LiDAR DMA (USART1) + BLE (USART3)" vertex="1">
+          <mxGeometry x="55" y="295" width="330" height="90" as="geometry" />
+        </mxCell>
+
+        <mxCell id="isr_i2c2" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;strokeWidth=2;fontStyle=1;fontSize=12;" value="ISR Fin DMA OLED (NVIC 5)&#xa;Notify Tâche DISPLAY" vertex="1">
+          <mxGeometry x="55" y="425" width="330" height="90" as="geometry" />
+        </mxCell>
+
+        <mxCell id="isr_tim6" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;strokeWidth=2;fontStyle=1;fontSize=12;" value="Tick HAL : TIM6 (Prio 0)&#xa;Jamais masquée par FreeRTOS" vertex="1">
+          <mxGeometry x="55" y="555" width="330" height="75" as="geometry" />
+        </mxCell>
+
+        <!-- Container 2: Timers -->
+        <mxCell id="box_tmr" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=8 8;fillColor=none;strokeColor=#444444;strokeWidth=2;verticalAlign=top;align=left;spacingLeft=15;spacingTop=10;fontStyle=1;fontSize=13;" value="Timers FreeRTOS" vertex="1">
+          <mxGeometry x="480" y="90" width="380" height="250" as="geometry" />
+        </mxCell>
+
+        <mxCell id="task_tmr" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;strokeWidth=2;fontStyle=1;fontSize=12;" value="Tmr Svc Daemon (Prio 4)&#xa;ANIM (10 Hz) + Timeouts FSM" vertex="1">
+          <mxGeometry x="515" y="145" width="310" height="80" as="geometry" />
+        </mxCell>
+
+        <mxCell id="tmr_cb" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;strokeWidth=2;fontStyle=1;fontSize=12;" value="Callback One-Shot&#xa;Poste EVT_TIMER" vertex="1">
+          <mxGeometry x="515" y="255" width="310" height="60" as="geometry" />
+        </mxCell>
+
+        <!-- Container 3: APP Active Object -->
+        <mxCell id="box_app" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=8 8;fillColor=none;strokeColor=#444444;strokeWidth=2;verticalAlign=top;align=left;spacingLeft=15;spacingTop=10;fontStyle=1;fontSize=13;" value="Couche Application" vertex="1">
+          <mxGeometry x="940" y="90" width="430" height="315" as="geometry" />
+        </mxCell>
+
+        <mxCell id="q_app" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;strokeWidth=2;fontStyle=1;fontSize=12;" value="File app.events [16]&#xa;BTN, TIMER, LiDAR, ToF, COLOR" vertex="1">
+          <mxGeometry x="975" y="145" width="360" height="80" as="geometry" />
+        </mxCell>
+
+        <mxCell id="task_app" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#b9e0a5;strokeColor=#82b366;strokeWidth=2;fontStyle=1;fontSize=12;" value="Tâche APP (Prio 2 — FSM)&#xa;xQueueReceive() -&gt; Run-to-Completion" vertex="1">
+          <mxGeometry x="975" y="275" width="360" height="100" as="geometry" />
+        </mxCell>
+
+        <!-- Container 4: OLED DMA -->
+        <mxCell id="box_disp" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=8 8;fillColor=none;strokeColor=#444444;strokeWidth=2;verticalAlign=top;align=left;spacingLeft=15;spacingTop=10;fontStyle=1;fontSize=13;" value="Affichage OLED (I2C2 DMA)" vertex="1">
+          <mxGeometry x="480" y="455" width="890" height="215" as="geometry" />
+        </mxCell>
+
+        <mxCell id="sem_disp" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;strokeWidth=2;fontStyle=1;fontSize=12;" value="Sémaphore Binaire&#xa;display_request" vertex="1">
+          <mxGeometry x="515" y="520" width="210" height="85" as="geometry" />
+        </mxCell>
+
+        <mxCell id="task_disp" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;strokeWidth=2;fontStyle=1;fontSize=12;" value="Tâche DISPLAY (Prio 1)&#xa;DMA I2C2 non bloquant" vertex="1">
+          <mxGeometry x="815" y="520" width="275" height="85" as="geometry" />
+        </mxCell>
+
+        <mxCell id="oled_hw" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;strokeWidth=2;fontStyle=1;fontSize=12;" value="Écran OLED 128x64&#xa;SSD1306 (I2C2)" vertex="1">
+          <mxGeometry x="1175" y="520" width="165" height="85" as="geometry" />
+        </mxCell>
+
+        <!-- Edges -->
+        <mxCell id="e1" edge="1" parent="1" source="task_bsp" target="q_app" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#274e13;fontStyle=1;" value="app_post_event()">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="435" y="170" />
+              <mxPoint x="435" y="75" />
+              <mxPoint x="1155" y="75" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <mxCell id="e2" edge="1" parent="1" source="task_tmr" target="tmr_cb" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#9673a6;fontStyle=1;" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e3" edge="1" parent="1" source="tmr_cb" target="q_app" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#9673a6;fontStyle=1;" value="EVT_TIMER">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="890" y="292" />
+              <mxPoint x="890" y="187" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <mxCell id="e4" edge="1" parent="1" source="q_app" target="task_app" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#274e13;fontStyle=1;" value="xQueueReceive()">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e5" edge="1" parent="1" source="task_app" target="task_tmr" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#9673a6;dashed=1;fontStyle=1;" value="app_timer_start()">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="915" y="345" />
+              <mxPoint x="915" y="370" />
+              <mxPoint x="455" y="370" />
+              <mxPoint x="455" y="187" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <mxCell id="e6" edge="1" parent="1" source="task_app" target="sem_disp" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#b08000;fontStyle=1;" value="bsp_oled_show()">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1155" y="430" />
+              <mxPoint x="620" y="430" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <mxCell id="e7" edge="1" parent="1" source="sem_disp" target="task_disp" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#b08000;fontStyle=1;" value="Take">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e8" edge="1" parent="1" source="task_disp" target="oled_hw" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#333333;fontStyle=1;" value="DMA1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e9" edge="1" parent="1" source="isr_i2c2" target="task_disp" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#d79b00;fontStyle=1;" value="vTaskNotifyGiveFromISR()">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="445" y="482" />
+              <mxPoint x="445" y="645" />
+              <mxPoint x="955" y="645" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+
+  <diagram name="2. Chronogramme FreeRTOS" id="rtos_chronogramme">
+    <mxGraphModel dx="1420" dy="820" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1400" pageHeight="620" background="#FFFFFF" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="c_title" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#2c3e50;fontColor=#ffffff;fontStyle=1;fontSize=16;" value="Chronogramme d'Exécution &amp; Préemption FreeRTOS (Priorités 4 &gt; 3 &gt; 2 &gt; 1 &gt; 0)" vertex="1">
+          <mxGeometry x="30" y="20" width="1340" height="45" as="geometry" />
+        </mxCell>
+
+        <!-- Track Labels -->
+        <mxCell id="lbl_isr" parent="1" style="text;html=1;align=right;verticalAlign=middle;fontStyle=1;fontSize=12;fontColor=#d79b00;" value="ISRs (NVIC &gt;= 5)" vertex="1">
+          <mxGeometry x="25" y="105" width="210" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_tmr" parent="1" style="text;html=1;align=right;verticalAlign=middle;fontStyle=1;fontSize=12;fontColor=#76508a;" value="Tmr Svc (Prio 4)" vertex="1">
+          <mxGeometry x="25" y="185" width="210" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_bsp" parent="1" style="text;html=1;align=right;verticalAlign=middle;fontStyle=1;fontSize=12;fontColor=#3b6998;" value="BSP 100 Hz (Prio 3)" vertex="1">
+          <mxGeometry x="25" y="265" width="210" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_app" parent="1" style="text;html=1;align=right;verticalAlign=middle;fontStyle=1;fontSize=12;fontColor=#274e13;" value="APP FSM (Prio 2)" vertex="1">
+          <mxGeometry x="25" y="345" width="210" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_disp" parent="1" style="text;html=1;align=right;verticalAlign=middle;fontStyle=1;fontSize=12;fontColor=#b08000;" value="DISPLAY (Prio 1)" vertex="1">
+          <mxGeometry x="25" y="425" width="210" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="lbl_idle" parent="1" style="text;html=1;align=right;verticalAlign=middle;fontStyle=1;fontSize=12;fontColor=#666666;" value="Idle (Prio 0)" vertex="1">
+          <mxGeometry x="25" y="505" width="210" height="40" as="geometry" />
+        </mxCell>
+
+        <!-- Time Axis -->
+        <mxCell id="axis_t" edge="1" parent="1" style="endArrow=classic;html=1;strokeWidth=2;strokeColor=#000000;" value="">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="250" y="565" as="sourcePoint" />
+            <mxPoint x="1350" y="565" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="lbl_time" parent="1" style="text;html=1;align=left;fontStyle=1;fontSize=12;" value="Temps (Tick RTOS = 1 ms)" vertex="1">
+          <mxGeometry x="1165" y="575" width="185" height="25" as="geometry" />
+        </mxCell>
+
+        <!-- Sequence Blocks -->
+        <mxCell id="b_bsp1" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;strokeWidth=2;fontStyle=1;fontSize=11;" value="BSP 10 ms&#xa;ToF &lt; 80 mm" vertex="1">
+          <mxGeometry x="265" y="265" width="110" height="40" as="geometry" />
+        </mxCell>
+
+        <mxCell id="b_app1" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#b9e0a5;strokeColor=#82b366;strokeWidth=2;fontStyle=1;fontSize=11;" value="APP : VERIFY_COLOR&#xa;Frein + OLED" vertex="1">
+          <mxGeometry x="375" y="345" width="150" height="40" as="geometry" />
+        </mxCell>
+
+        <mxCell id="b_tmr1" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;strokeWidth=2;fontStyle=1;fontSize=10;" value="Arme&#xa;Timer" vertex="1">
+          <mxGeometry x="440" y="185" width="55" height="40" as="geometry" />
+        </mxCell>
+
+        <mxCell id="b_disp1" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;strokeWidth=2;fontStyle=1;fontSize=11;" value="Lance DMA&#xa;I2C2 Page 0" vertex="1">
+          <mxGeometry x="525" y="425" width="105" height="40" as="geometry" />
+        </mxCell>
+
+        <mxCell id="b_idle1" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#eeeeee;strokeColor=#666666;strokeWidth=1;fontSize=11;" value="Idle (DMA I2C2 en cours)" vertex="1">
+          <mxGeometry x="630" y="505" width="160" height="40" as="geometry" />
+        </mxCell>
+
+        <!-- Preemption at next 10 ms -->
+        <mxCell id="b_bsp2" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;strokeWidth=2;fontStyle=1;fontSize=11;" value="BSP (Préemption)&#xa;Odom + PI 100 Hz" vertex="1">
+          <mxGeometry x="790" y="265" width="125" height="40" as="geometry" />
+        </mxCell>
+
+        <mxCell id="b_isr1" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;strokeWidth=2;fontStyle=1;fontSize=10;" value="ISR DMA&#xa;Cplt" vertex="1">
+          <mxGeometry x="915" y="105" width="75" height="40" as="geometry" />
+        </mxCell>
+
+        <mxCell id="b_disp2" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;strokeWidth=2;fontStyle=1;fontSize=10;" value="Page&#xa;suivante" vertex="1">
+          <mxGeometry x="990" y="425" width="80" height="40" as="geometry" />
+        </mxCell>
+
+        <mxCell id="b_tmr2" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;strokeWidth=2;fontStyle=1;fontSize=11;" value="Timer&#xa;100 ms" vertex="1">
+          <mxGeometry x="1070" y="185" width="80" height="40" as="geometry" />
+        </mxCell>
+
+        <mxCell id="b_app2" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#b9e0a5;strokeColor=#82b366;strokeWidth=2;fontStyle=1;fontSize=11;" value="APP (EVT_TIMER)&#xa;MàJ Visage" vertex="1">
+          <mxGeometry x="1150" y="345" width="130" height="40" as="geometry" />
+        </mxCell>
+
+        <mxCell id="b_idle2" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#eeeeee;strokeColor=#666666;strokeWidth=1;fontSize=11;" value="Idle" vertex="1">
+          <mxGeometry x="1280" y="505" width="60" height="40" as="geometry" />
+        </mxCell>
+
+        <!-- Arrows -->
+        <mxCell id="ca1" edge="1" parent="1" source="b_bsp1" target="b_app1" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#d79b00;fontStyle=1;" value="EVT_TOF">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ca2" edge="1" parent="1" source="b_app1" target="b_tmr1" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#9673a6;fontStyle=1;" value="Préempt. P4">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ca3" edge="1" parent="1" source="b_app1" target="b_disp1" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#b08000;fontStyle=1;" value="Sémaphore">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ca4" edge="1" parent="1" source="b_isr1" target="b_disp2" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#d79b00;fontStyle=1;" value="Notify">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ca5" edge="1" parent="1" source="b_tmr2" target="b_app2" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#9673a6;fontStyle=1;" value="EVT_TIMER">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+
+  <diagram name="3. Machine à États (FSM)" id="bmo_fsm_chart">
+    <mxGraphModel dx="1420" dy="820" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1480" pageHeight="760" background="#FFFFFF" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="f_title" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#2c3e50;fontColor=#ffffff;fontStyle=1;fontSize=16;" value="Machine à États Finis (FSM) — Tri Rouge / Vert / Bleu ignoré (App/app.c)" vertex="1">
+          <mxGeometry x="30" y="20" width="1420" height="45" as="geometry" />
+        </mxCell>
+
+        <!-- UML Initial State Black Circle -->
+        <mxCell id="st_start" parent="1" style="ellipse;whiteSpace=wrap;html=1;fillColor=#1a1a1a;strokeColor=#1a1a1a;" value="" vertex="1">
+          <mxGeometry x="25" y="187" width="22" height="22" as="geometry" />
+        </mxCell>
+
+        <!-- Row 1 -->
+        <mxCell id="st_idle" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;strokeWidth=2;fontStyle=1;fontSize=12;" value="APP_STATE_IDLE&#xa;Moteurs libres, Pince ouverte&#xa;Visage Normal, LED Off" vertex="1">
+          <mxGeometry x="95" y="150" width="220" height="95" as="geometry" />
+        </mxCell>
+
+        <mxCell id="st_search" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;strokeWidth=2;fontStyle=1;fontSize=12;" value="APP_STATE_SEARCH&#xa;Scan LiDAR 360° (15..95 mm)&#xa;Exclut zones &amp; canettes ignorées" vertex="1">
+          <mxGeometry x="435" y="150" width="245" height="95" as="geometry" />
+        </mxCell>
+
+        <mxCell id="st_approach" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;strokeWidth=2;fontStyle=1;fontSize=12;" value="APP_STATE_APPROACH&#xa;Cap vers cible (100 mm/s)&#xa;Pince ouverte (Orange)" vertex="1">
+          <mxGeometry x="800" y="150" width="235" height="95" as="geometry" />
+        </mxCell>
+
+        <mxCell id="st_verify" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;strokeWidth=2;fontStyle=1;fontSize=12;" value="APP_STATE_VERIFY_COLOR&#xa;Frein + LED blanche (5 s max)&#xa;APDS-9960 (Pince OUVERTE)" vertex="1">
+          <mxGeometry x="1155" y="150" width="265" height="95" as="geometry" />
+        </mxCell>
+
+        <!-- Row 2: Green branch (Grab & Deliver) + Blue branch (Avoid) -->
+        <mxCell id="st_release" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;strokeWidth=2;fontStyle=1;fontSize=12;" value="APP_STATE_RELEASE&#xa;Ouvre pince, recul 150 mm&#xa;Pivot vers centre (0, 0)" vertex="1">
+          <mxGeometry x="95" y="385" width="220" height="95" as="geometry" />
+        </mxCell>
+
+        <mxCell id="st_deliver" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;strokeWidth=2;fontStyle=1;fontSize=12;" value="APP_STATE_DELIVER&#xa;Odom 2D vers zone R (-Y) / V (+Y)&#xa;Vitesse 150 mm/s" vertex="1">
+          <mxGeometry x="435" y="385" width="245" height="95" as="geometry" />
+        </mxCell>
+
+        <mxCell id="st_grab" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;strokeWidth=2;fontStyle=1;fontSize=12;" value="APP_STATE_GRABBING&#xa;Ferme pince (1 s)&#xa;Affiche couleur (Rouge/Vert)" vertex="1">
+          <mxGeometry x="800" y="385" width="235" height="95" as="geometry" />
+        </mxCell>
+
+        <mxCell id="st_avoid" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#3b6998;strokeWidth=2;fontStyle=1;fontSize=12;" value="APP_STATE_AVOID (Bleu / Inconnu)&#xa;Pince OUVERTE + sauve (X, Y)&#xa;Recul 150 mm + pivot +/-120°" vertex="1">
+          <mxGeometry x="1155" y="385" width="265" height="95" as="geometry" />
+        </mxCell>
+
+        <!-- Low Battery Global State -->
+        <mxCell id="st_lowbat" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;strokeWidth=3;fontStyle=1;fontSize=12;" value="APP_STATE_ERROR_LOW_BAT (Priorité Globale)&#xa;Tout état sur EVT_BATTERY_LOW -&gt; Frein d'urgence + Buzzer" vertex="1">
+          <mxGeometry x="390" y="610" width="700" height="75" as="geometry" />
+        </mxCell>
+
+        <!-- Transitions -->
+        <mxCell id="ft0" edge="1" parent="1" source="st_start" target="st_idle" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#1a1a1a;" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ft1" edge="1" parent="1" source="st_idle" target="st_search" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#2c3e50;fontStyle=1;" value="BTN / START">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ft2" edge="1" parent="1" source="st_search" target="st_approach" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#2c3e50;fontStyle=1;" value="LiDAR x4">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ft3" edge="1" parent="1" source="st_approach" target="st_verify" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#2c3e50;fontStyle=1;" value="ToF &lt; 80 mm">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ft4" edge="1" parent="1" source="st_verify" target="st_grab" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#274e13;fontStyle=1;" value="ROUGE ou VERT (x2)">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1220" y="245" />
+              <mxPoint x="1220" y="315" />
+              <mxPoint x="917" y="315" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <mxCell id="ft5" edge="1" parent="1" source="st_verify" target="st_avoid" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#3b6998;fontStyle=1;" value="BLEU (x2) ou Timeout 5 s">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1330" y="245" />
+              <mxPoint x="1330" y="385" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <mxCell id="ft6" edge="1" parent="1" source="st_grab" target="st_deliver" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#274e13;fontStyle=1;" value="Timer 1 s">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ft7" edge="1" parent="1" source="st_deliver" target="st_release" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#274e13;fontStyle=1;" value="Zone &lt;= 120 mm">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ft8" edge="1" parent="1" source="st_release" target="st_search" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#274e13;fontStyle=1;" value="Zone dégagée">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="205" y="315" />
+              <mxPoint x="515" y="315" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <mxCell id="ft9" edge="1" parent="1" source="st_avoid" target="st_search" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#3b6998;fontStyle=1;" value="Canette évitée">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1287" y="560" />
+              <mxPoint x="740" y="560" />
+              <mxPoint x="740" y="295" />
+              <mxPoint x="595" y="295" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <mxCell id="ft10" edge="1" parent="1" source="st_search" target="st_idle" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#b85450;dashed=1;fontStyle=1;" value="STOP / BTN (depuis tout état)">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="557" y="105" />
+              <mxPoint x="205" y="105" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+
+  <diagram name="4. Pipeline DMA OLED" id="oled_dma_zoom">
+    <mxGraphModel dx="1420" dy="820" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1360" pageHeight="460" background="#FFFFFF" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="d_title" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#2c3e50;fontColor=#ffffff;fontStyle=1;fontSize=16;" value="Pipeline DMA OLED Non-Bloquant (I2C2 @ 400 kHz)" vertex="1">
+          <mxGeometry x="30" y="20" width="1300" height="45" as="geometry" />
+        </mxCell>
+
+        <mxCell id="d_app" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#b9e0a5;strokeColor=#82b366;strokeWidth=2;fontStyle=1;fontSize=12;" value="Tâche APP (Prio 2)&#xa;Dessine en RAM [1024 o]&#xa;Revient en 0 ms" vertex="1">
+          <mxGeometry x="45" y="140" width="240" height="100" as="geometry" />
+        </mxCell>
+
+        <mxCell id="d_sem" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;strokeWidth=2;fontStyle=1;fontSize=12;" value="Sémaphore Binaire&#xa;display_request" vertex="1">
+          <mxGeometry x="380" y="145" width="190" height="90" as="geometry" />
+        </mxCell>
+
+        <mxCell id="d_disp" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;strokeWidth=2;fontStyle=1;fontSize=12;" value="Tâche DISPLAY (Prio 1)&#xa;Envoie pages 0..7 en DMA&#xa;Dort (ulTaskNotifyTake)" vertex="1">
+          <mxGeometry x="665" y="140" width="290" height="100" as="geometry" />
+        </mxCell>
+
+        <mxCell id="d_dma" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;strokeWidth=2;fontStyle=1;fontSize=12;" value="DMA1 + Bus I2C2&#xa;Transfert sans CPU" vertex="1">
+          <mxGeometry x="665" y="315" width="290" height="85" as="geometry" />
+        </mxCell>
+
+        <mxCell id="d_isr" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;strokeWidth=2;fontStyle=1;fontSize=12;" value="ISR Fin DMA (I2C2_EV)&#xa;vTaskNotifyGiveFromISR()" vertex="1">
+          <mxGeometry x="1065" y="220" width="250" height="95" as="geometry" />
+        </mxCell>
+
+        <mxCell id="de1" edge="1" parent="1" source="d_app" target="d_sem" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#274e13;fontStyle=1;" value="Give()">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="de2" edge="1" parent="1" source="d_sem" target="d_disp" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#3b6998;fontStyle=1;" value="Take()">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="de3" edge="1" parent="1" source="d_disp" target="d_dma" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#666666;fontStyle=1;" value="Start DMA">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="de4" edge="1" parent="1" source="d_dma" target="d_isr" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#d79b00;fontStyle=1;" value="STOP I2C">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1190" y="357" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="de5" edge="1" parent="1" source="d_isr" target="d_disp" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#d79b00;fontStyle=1;" value="Réveil">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1190" y="190" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+
+  <diagram name="5. Asservissement Cascade" id="cascade_pid_chart">
+    <mxGraphModel dx="1420" dy="820" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1400" pageHeight="540" background="#FFFFFF" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="p_title" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#2c3e50;fontColor=#ffffff;fontStyle=1;fontSize=16;" value="Asservissement en Cascade (Cap 10 Hz + PI Vitesse 100 Hz) &amp; Odométrie 2D" vertex="1">
+          <mxGeometry x="30" y="20" width="1340" height="45" as="geometry" />
+        </mxCell>
+
+        <!-- Forward Chain -->
+        <mxCell id="p_app" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#b9e0a5;strokeColor=#82b366;strokeWidth=2;fontStyle=1;fontSize=12;" value="Boucle Externe APP (10 Hz)&#xa;Erreur cap LiDAR ou Zone (X,Y)&#xa;bsp_drive_heading()" vertex="1">
+          <mxGeometry x="45" y="135" width="235" height="95" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p_ramp" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;strokeWidth=2;fontStyle=1;fontSize=12;" value="Rampe Accélération&#xa;500 mm/s²&#xa;(Anti-patinage)" vertex="1">
+          <mxGeometry x="355" y="135" width="185" height="95" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p_pi" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;strokeWidth=2;fontStyle=1;fontSize=12;" value="PI + Feedforward (100 Hz)&#xa;KP=2.5, KI=12, KFF=3.4, Off=50&#xa;Anti-windup (BSP/pid/pid.c)" vertex="1">
+          <mxGeometry x="590" y="135" width="240" height="95" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p_drv" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;strokeWidth=2;fontStyle=1;fontSize=12;" value="DRV8833 Slow Decay&#xa;PWM 20 kHz, Linéaire&#xa;Trim Gauche = 0.96" vertex="1">
+          <mxGeometry x="945" y="135" width="210" height="95" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p_mot" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;strokeWidth=2;fontStyle=1;fontSize=12;" value="Moteurs DC&#xa;+ Roues (Ø 43 mm)" vertex="1">
+          <mxGeometry x="1220" y="140" width="145" height="85" as="geometry" />
+        </mxCell>
+
+        <!-- Feedback Chain -->
+        <mxCell id="p_enc" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;strokeWidth=2;fontStyle=1;fontSize=12;" value="Encodeurs TIM2 / TIM4&#xa;2800 ticks/tour -&gt; dL, dR, vG, vD" vertex="1">
+          <mxGeometry x="590" y="345" width="240" height="90" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p_odom" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;strokeWidth=2;fontStyle=1;fontSize=12;" value="Odométrie 2D (Entraxe 153 mm)&#xa;• Pose (X, Y, cap) + Murs LiDAR&#xa;• Exclusion Zones &amp; Canettes Bleues" vertex="1">
+          <mxGeometry x="45" y="345" width="235" height="90" as="geometry" />
+        </mxCell>
+
+        <!-- Edges -->
+        <mxCell id="pe1" edge="1" parent="1" source="p_app" target="p_ramp" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#274e13;fontStyle=1;" value="vG, vD">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="pe2" edge="1" parent="1" source="p_ramp" target="p_pi" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#3b6998;fontStyle=1;" value="Consigne">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="pe3" edge="1" parent="1" source="p_pi" target="p_drv" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#d79b00;fontStyle=1;" value="-1000..+1000">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="pe4" edge="1" parent="1" source="p_drv" target="p_mot" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#333333;fontStyle=1;" value="PWM">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="pe5" edge="1" parent="1" source="p_mot" target="p_enc" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#3b6998;fontStyle=1;" value="Mesure roue">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1292" y="390" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="pe6" edge="1" parent="1" source="p_enc" target="p_pi" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#3b6998;fontStyle=1;" value="vG, vD (mm/s)">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="pe7" edge="1" parent="1" source="p_enc" target="p_odom" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#9673a6;fontStyle=1;" value="dL, dR (mm)">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="pe8" edge="1" parent="1" source="p_odom" target="p_app" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#9673a6;fontStyle=1;" value="(X, Y, cap)">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

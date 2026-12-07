@@ -18,6 +18,7 @@ HAL_StatusTypeDef DRV8833_Init(drv8833_t *motor, TIM_HandleTypeDef *htim, uint32
     motor->ch_in2        = ch_in2;
     motor->max_pwm       = __HAL_TIM_GET_AUTORELOAD(htim);
     motor->inverted      = inverted ? -1 : 1;
+    motor->scale         = 1.0f;
     motor->current_speed = 0;
     motor->state         = DRV8833_STATE_COAST;
 
@@ -34,6 +35,16 @@ HAL_StatusTypeDef DRV8833_Init(drv8833_t *motor, TIM_HandleTypeDef *htim, uint32
     }
 
     return HAL_OK;
+}
+
+void DRV8833_SetScale(drv8833_t *motor, float scale)
+{
+    if (motor == NULL) {
+        return;
+    }
+    if (scale < 0.5f) scale = 0.5f;
+    if (scale > 1.2f) scale = 1.2f;
+    motor->scale = scale;
 }
 
 void DRV8833_SetSpeed(drv8833_t *motor, int16_t speed_permille)
@@ -54,16 +65,45 @@ void DRV8833_SetSpeed(drv8833_t *motor, int16_t speed_permille)
     /* Apply inversion factor */
     int32_t effective_speed = (int32_t)speed_permille * motor->inverted;
 
-    if (effective_speed > 0) {
-        uint32_t pulse = ((uint32_t)effective_speed * motor->max_pwm) / 1000;
-        __HAL_TIM_SET_COMPARE(motor->htim, motor->ch_in1, pulse);
-        __HAL_TIM_SET_COMPARE(motor->htim, motor->ch_in2, 0);
-        motor->state = DRV8833_STATE_FORWARD;
-    } else if (effective_speed < 0) {
-        uint32_t pulse = ((uint32_t)(-effective_speed) * motor->max_pwm) / 1000;
-        __HAL_TIM_SET_COMPARE(motor->htim, motor->ch_in1, 0);
-        __HAL_TIM_SET_COMPARE(motor->htim, motor->ch_in2, pulse);
-        motor->state = DRV8833_STATE_REVERSE;
+    if (effective_speed != 0) {
+        uint32_t abs_speed = (uint32_t)((effective_speed > 0) ? effective_speed : -effective_speed);
+#if (DRV8833_MIN_PERMILLE > 0)
+        uint32_t mapped = DRV8833_MIN_PERMILLE +
+                          ((abs_speed - 1U) * (1000U - DRV8833_MIN_PERMILLE)) / 999U;
+#else
+        uint32_t mapped = abs_speed;
+#endif
+        mapped = (uint32_t)((float)mapped * motor->scale + 0.5f);
+        if (mapped > 1000U) {
+            mapped = 1000U;
+        }
+        uint32_t period_cnt = motor->max_pwm + 1U;
+        uint32_t pulse = (mapped * period_cnt) / 1000U;
+        if (pulse > period_cnt) {
+            pulse = period_cnt;
+        }
+
+#if (DRV8833_USE_SLOW_DECAY != 0)
+        if (effective_speed > 0) {
+            __HAL_TIM_SET_COMPARE(motor->htim, motor->ch_in1, period_cnt);
+            __HAL_TIM_SET_COMPARE(motor->htim, motor->ch_in2, period_cnt - pulse);
+            motor->state = DRV8833_STATE_FORWARD;
+        } else {
+            __HAL_TIM_SET_COMPARE(motor->htim, motor->ch_in1, period_cnt - pulse);
+            __HAL_TIM_SET_COMPARE(motor->htim, motor->ch_in2, period_cnt);
+            motor->state = DRV8833_STATE_REVERSE;
+        }
+#else
+        if (effective_speed > 0) {
+            __HAL_TIM_SET_COMPARE(motor->htim, motor->ch_in1, pulse);
+            __HAL_TIM_SET_COMPARE(motor->htim, motor->ch_in2, 0);
+            motor->state = DRV8833_STATE_FORWARD;
+        } else {
+            __HAL_TIM_SET_COMPARE(motor->htim, motor->ch_in1, 0);
+            __HAL_TIM_SET_COMPARE(motor->htim, motor->ch_in2, pulse);
+            motor->state = DRV8833_STATE_REVERSE;
+        }
+#endif
     } else {
         /* Zero speed: Coast */
         __HAL_TIM_SET_COMPARE(motor->htim, motor->ch_in1, 0);

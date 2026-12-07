@@ -12,7 +12,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-/* Datasheet FIT0483: 7*2*100 pulses/rev (2800 ticks/rev in 4x mode) */
+/* Datasheet FIT0483: 7*2*100 pulses/rev (2800 ticks/rev in 4x mode) */ // 700 PPR
 #define ENCODER_DEFAULT_CPR_WHEEL       2800.0f
 #define ENCODER_DEFAULT_WHEEL_DIAM_MM   43.0f    /* Wheel diameter in mm */
 

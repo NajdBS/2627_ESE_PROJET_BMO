@@ -28,6 +28,31 @@
 #define BSP_LIDAR_CAN_MAX_WIDTH_MM  95      /* Max apparent chord width (> 95 mm = wall, ignored) */
 
 #define BSP_TOF_GRIPPER_MM          80      /* ToF threshold (mm) where can is inside gripper jaws */
+#define BSP_TOF_CLIFF_MM            150     /* Downward cliff ToF threshold (mm) indicating table edge */
+#define BSP_TOF_CLIFF_ENABLE        0       /* 1 = brake motors on cliff (> 150 mm), 0 = disabled */
+
+/* =========================================================================
+ * ROBOT KINEMATICS, 2D ODOMETRY & ARENA ZONES
+ * Coordinate convention (matches LiDAR angle sign):
+ *   +X = Front (0 deg), +Y = Right (+90 deg), -Y = Left (-90 deg)
+ * ========================================================================= */
+#define BSP_WHEELBASE_MM            153.0f  /* Calibrated effective wheelbase (mm) */
+#define BSP_MOTOR_LEFT_SCALE        0.96f   /* Calibrated Left/Right speed trim (measured R/L=0.96) */
+#define BSP_TABLE_LENGTH_MM         1500    /* Default table length along X axis (mm) */
+#define BSP_TABLE_WIDTH_MM          1000    /* Default table width along Y axis (mm) */
+#define BSP_TABLE_MARGIN_MM         70      /* Safety margin inside table borders (mm) */
+#define BSP_WALL_MIN_WIDTH_MM       120     /* Min LiDAR cluster width (mm) to detect a border wall */
+
+/* Default sorting zone centers relative to table origin (0, 0) in mm:
+ * Red zone on the Left (-Y), Green zone on the Right (+Y) */
+#define BSP_ZONE_RED_X_MM           0
+#define BSP_ZONE_RED_Y_MM           (-420)
+#define BSP_ZONE_GREEN_X_MM         0
+#define BSP_ZONE_GREEN_Y_MM         420
+#define BSP_ZONE_RADIUS_MM          200     /* Exclusion & target arrival radius around each zone (mm) */
+#define BSP_MAX_IGNORED_CANS        8       /* Max ignored cans (Blue / Unknown) remembered per run */
+#define BSP_IGNORED_CAN_RADIUS_MM   150     /* LiDAR exclusion radius around an ignored can (mm) */
+#define BSP_CAN_IN_FRONT_DIST_MM    110.0f  /* Estimated robot-center-to-can distance when ToF < 80 mm */
 
 /*
  * Initialize Board Support Package hardware and launch periodic sensor/input task.
@@ -60,6 +85,7 @@ void bsp_oled_show(void);
 
 /* Actuators: DRV8833 dual DC motors, SER0039 gripper servo, buzzer */
 void bsp_motors_set_speed(int16_t left_permille, int16_t right_permille);
+void bsp_motors_set_target_speed(float left_mm_s, float right_mm_s);
 void bsp_motors_brake(void);
 void bsp_motors_coast(void);
 void bsp_gripper_grab(void);
@@ -97,6 +123,7 @@ void bsp_buzzer_stop(void);
 
 /* Sensor, power management, and BLE accessors */
 void bsp_get_tof_distances(uint16_t *left_mm, uint16_t *right_mm);
+uint16_t bsp_get_tof_center_mm(void);
 bool bsp_get_lidar_target(uint16_t *dist_mm, int16_t *angle_deg);
 uint16_t bsp_get_lidar_target_width(void);
 const uint16_t* bsp_get_lidar_distances(float *scan_hz);
@@ -107,5 +134,14 @@ float bsp_get_imu_yaw(void);
 uint16_t bsp_get_battery_mv(void);
 uint8_t bsp_get_battery_soc(void);
 void bsp_ble_send(const char *msg);
+
+/* 2D Odometry, LiDAR Wall Auto-Calibration & Closed-Loop Steering */
+void bsp_pose_reset_and_calibrate(void);
+void bsp_get_pose(float *x_mm, float *y_mm, float *heading_deg);
+void bsp_get_zone_coords(uint8_t color_id, float *zone_x_mm, float *zone_y_mm);
+void bsp_ignore_can_in_front(void);
+uint8_t bsp_get_ignored_can_count(void);
+float bsp_get_encoders_avg_dist_mm(void);
+void bsp_drive_heading(int16_t forward_mm_s, float heading_error_deg);
 
 #endif /* BSP_H */

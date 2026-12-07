@@ -33,6 +33,10 @@
 #define APP_UI_TICK_MS              100     /* Procedural animation / radar map refresh rate (10 Hz) */
 #define APP_APPROACH_TIMEOUT_MS     8000    /* Return to SEARCH if ToF not reached within 8 s */
 #define APP_COLOR_VERIFY_MS         5000    /* Color analysis window */
+#define APP_GRAB_SETTLE_MS          1000    /* Gripper close settle time before moving */
+#define APP_DELIVER_TIMEOUT_MS      10000   /* Safety timeout while navigating to sorting zone */
+#define APP_RELEASE_TIMEOUT_MS      4500    /* Safety timeout for backup + turn away */
+#define APP_AVOID_TIMEOUT_MS        4500    /* Safety timeout for backup + turn away from ignored can */
 
 /* =========================================================================
  * SEARCH DISPLAY MODE (Option 2)
@@ -47,12 +51,21 @@
     #define APP_SEARCH_FACE         BMO_FACE_LOOKING
 #endif
 
+/* =========================================================================
+ * TERMINAL 2D ASCII RADAR MAP TOGGLE (PC HTerm + Smartphone BLE)
+ *  0 = Disabled by default (saves Flash/RAM)
+ *  1 = Enabled (set to 1 to test ASCII terminal map via "MAP" command)
+ * ========================================================================= */
+#define APP_ENABLE_TERM_MAP         0
+
 /* Consecutive 200 ms LiDAR scans required to confirm a can lock (4 x 200 ms = 0.8 s) */
 #define APP_LIDAR_LOCK_STREAK       4
 
+#if (APP_ENABLE_TERM_MAP != 0)
 /* BLE + USB Terminal 2D ASCII map streaming (2 lines/100ms tick + 800ms pause between frames) */
 #define APP_TERM_MAP_PAUSE_TICKS    8
 #define APP_TERM_MAP_LINES_PER_TICK 2
+#endif
 
 /* White ring-light used as a lamp for the APDS-9960 during VERIFY_COLOR.
  * Tune brightness here (0..255 per channel): raise if colors read too dark, lower if saturated. */
@@ -60,12 +73,16 @@
 
 typedef enum {
     APP_STATE_IDLE = 0,
+#if (APP_ENABLE_TERM_MAP != 0)
     APP_STATE_MAP_VIEW,         /* Persistent 2D LiDAR map viewer (entered via MAP command) */
+#endif
     APP_STATE_SEARCH,           /* 360-deg LiDAR can clustering */
     APP_STATE_APPROACH,         /* Approaching locked LiDAR can until ToF < 80 mm */
     APP_STATE_VERIFY_COLOR,     /* Can in gripper (<80 mm): APDS-9960 color analysis */
     APP_STATE_GRABBING,         /* Close gripper jaws and hold */
-    APP_STATE_RELEASE,          /* Open gripper jaws, deposit can */
+    APP_STATE_DELIVER,          /* Navigate via 2D odometry to Red or Green sorting zone */
+    APP_STATE_RELEASE,          /* Open gripper, back up 15 cm, orient toward arena */
+    APP_STATE_AVOID,            /* Ignore Blue/Unknown can: leave in place, back up & turn away */
     APP_STATE_ERROR_LOW_BAT
 } app_state_t;
 
@@ -79,12 +96,19 @@ typedef struct {
     uint32_t      state_enter_ms;
     uint16_t      step_counter;
     uint8_t       log_tick_div;
+#if (APP_ENABLE_TERM_MAP != 0)
     uint8_t       map_tx_line;
+#endif
     uint8_t       lidar_lock_streak;
     uint8_t       color_match_streak;
     int32_t       last_color_candidate;
     uint8_t       cans_collected;
     int32_t       can_color;    /* Last confirmed color (0 = NONE/unknown, 1 R, 2 G, 3 B) */
+    int16_t       locked_can_angle_deg;
+    uint16_t      locked_can_dist_mm;
+    float         release_start_dist_mm;
+    float         avoid_target_hdg_deg;
+    uint8_t       release_phase;
 } app_t;
 
 /* Singleton prive de l'application */
@@ -94,8 +118,13 @@ static void app_task(void *unused);
 static void app_handle_event(app_event_t *evt);
 static void app_enter_search(void);
 static void app_enter_idle(void);
+#if (APP_ENABLE_TERM_MAP != 0)
 static void app_enter_map_view(void);
+#endif
 static void app_enter_verify_color(uint32_t now, int32_t tof_mm);
+static void app_enter_deliver(uint32_t now);
+static void app_enter_release(uint32_t now);
+static void app_enter_avoid(uint32_t now, int32_t color_id);
 
 #if (BMO_DEBUG_ENABLE != 0)
 static const char* app_color_bilingual_str(int32_t color_id) {
@@ -108,6 +137,7 @@ static const char* app_color_bilingual_str(int32_t color_id) {
 }
 #endif
 
+#if (APP_ENABLE_TERM_MAP != 0)
 /* =========================================================================
  * COMPACT 34-COL 2D ASCII RADAR MAP (BLE Smartphone + PC HTerm)
  * Streamed at 2 lines per 100 ms tick (~68 B/tick) so BLE 20-byte GATT
@@ -219,6 +249,7 @@ static void app_build_ascii_radar_frame(uint16_t frame_id, const uint16_t *lidar
     snprintf(term_map_lines[4 + TERM_MAP_ROWS], sizeof(term_map_lines[4 + TERM_MAP_ROWS]),
              " 1m 80 60 40 20  0  20 40 60 80 1m\r\n");
 }
+#endif /* APP_ENABLE_TERM_MAP */
 
 /* Ring color after analysis: R/G/B for a confirmed can, Yellow when color is NONE/unknown */
 static void app_show_can_color(int32_t color_id) {
@@ -239,6 +270,16 @@ static const char* app_color_short_str(int32_t color_id) {
     }
 }
 
+static float app_wrap_deg(float deg) {
+    while (deg > 180.0f) {
+        deg -= 360.0f;
+    }
+    while (deg <= -180.0f) {
+        deg += 360.0f;
+    }
+    return deg;
+}
+
 static bool app_is_start_event(const app_event_t *evt) {
     return (evt->type == EVT_BTN_USER_CLICK) ||
            (evt->type == EVT_BLE_CMD && evt->data == BSP_BLE_CMD_START);
@@ -254,23 +295,23 @@ static void app_enter_search(void) {
     app.state = APP_STATE_SEARCH;
     app.step_counter = 0;
     app.log_tick_div = 0;
+#if (APP_ENABLE_TERM_MAP != 0)
     app.map_tx_line = 0;
+#endif
     app.lidar_lock_streak = 0;
+    bsp_motors_coast();
     bsp_gripper_release();
     bsp_neopixel_set_rgb(0, 15, 35);        /* Cyan blue: search mode */
     BMO_Screen_SetFace(APP_SEARCH_FACE);
     bsp_ble_send("[BMO] -> SEARCH\r\n");
-
-    /* --- Motor & Buzzer commands (commented out for bench test without motors) ---
-     * bsp_motors_set_speed(150, -150);        // In-place rotation to scan 360 deg
-     * bsp_buzzer_play(BSP_SOUND_MATCH_START);
-     */
 }
 
 static void app_enter_idle(void) {
     app_timer_stop(&app.timers, APP_TIMER_STATE);
     app.state = APP_STATE_IDLE;
+#if (APP_ENABLE_TERM_MAP != 0)
     app.map_tx_line = 0;
+#endif
     app.lidar_lock_streak = 0;
     bsp_neopixel_clear();
     bsp_gripper_release();
@@ -279,6 +320,7 @@ static void app_enter_idle(void) {
     bsp_ble_send("[BMO] -> IDLE\r\n");
 }
 
+#if (APP_ENABLE_TERM_MAP != 0)
 static void app_enter_map_view(void) {
     app_timer_stop(&app.timers, APP_TIMER_STATE);
     app.state = APP_STATE_MAP_VIEW;
@@ -291,6 +333,7 @@ static void app_enter_map_view(void) {
     bsp_neopixel_set_rgb(0, 20, 20);        /* Soft teal: passive map viewer */
     BMO_Screen_SetFace(BMO_FACE_LIDAR_RADAR);
 }
+#endif
 
 static void app_enter_verify_color(uint32_t now, int32_t tof_mm) {
     app.state = APP_STATE_VERIFY_COLOR;
@@ -307,6 +350,162 @@ static void app_enter_verify_color(uint32_t now, int32_t tof_mm) {
     app_timer_start(&app.timers, APP_TIMER_STATE, now + APP_COLOR_VERIFY_MS);
     printf("[FSM] -> VERIFY_COLOR (ToF at %ld mm < %d mm, analyzing APDS-9960 for 5s...)\r\n",
            (long)tof_mm, BSP_TOF_GRIPPER_MM);
+}
+
+static void app_enter_grabbing(uint32_t now, int32_t color_id) {
+    app_timer_stop(&app.timers, APP_TIMER_STATE);
+    app.state = APP_STATE_GRABBING;
+    app.can_color = color_id;
+    bsp_motors_brake();
+    bsp_gripper_grab();
+    app_show_can_color(app.can_color);
+    BMO_Screen_SetFace(BMO_FACE_HAPPY);
+    bsp_buzzer_play(BSP_SOUND_GRIP_SUCCESS);
+    app_timer_start(&app.timers, APP_TIMER_STATE, now + APP_GRAB_SETTLE_MS);
+}
+
+static void app_step_approach(void) {
+    uint16_t d = 0;
+    int16_t a = 0;
+    if (bsp_get_lidar_target(&d, &a)) {
+        app.locked_can_dist_mm = d;
+        app.locked_can_angle_deg = a;
+    }
+    if (app.locked_can_angle_deg > 20 || app.locked_can_angle_deg < -20) {
+        bsp_drive_heading(0, (float)app.locked_can_angle_deg);
+    } else {
+        bsp_drive_heading(100, (float)app.locked_can_angle_deg);
+    }
+}
+
+static void app_enter_release(uint32_t now) {
+    app.cans_collected++;
+    app.state = APP_STATE_RELEASE;
+    app.state_enter_ms = now;
+    app.step_counter = 0;
+    app.log_tick_div = 0;
+    app.release_phase = 0;
+    app.release_start_dist_mm = bsp_get_encoders_avg_dist_mm();
+    bsp_motors_brake();
+    bsp_gripper_release();
+    bsp_neopixel_set_rgb(35, 0, 35);           /* Magenta / Purple */
+    BMO_Screen_SetFace(BMO_FACE_WINK);
+    bsp_buzzer_play(BSP_SOUND_CAN_DROPPED);
+    bsp_motors_set_target_speed(-100.0f, -100.0f);
+    app_timer_start(&app.timers, APP_TIMER_STATE, now + APP_RELEASE_TIMEOUT_MS);
+    bsp_ble_send("[BMO] -> RELEASE\r\n");
+}
+
+static void app_step_deliver(uint32_t now) {
+    float rx = 0.0f, ry = 0.0f, r_hdg = 0.0f;
+    float zx = 0.0f, zy = 0.0f;
+    bsp_get_pose(&rx, &ry, &r_hdg);
+    bsp_get_zone_coords((uint8_t)app.can_color, &zx, &zy);
+
+    float dx = zx - rx;
+    float dy = zy - ry;
+    float dist_mm = hypotf(dx, dy);
+    float target_hdg = atan2f(dy, dx) * 57.2957795f;
+    float err_deg = app_wrap_deg(target_hdg - r_hdg);
+
+    if (dist_mm <= 120.0f) {
+        app_enter_release(now);
+        printf("[FSM] DELIVER -> RELEASE (Arrived at %s zone, dist=%.0f mm, total=%u)\r\n",
+               app_color_short_str(app.can_color), dist_mm, app.cans_collected);
+    } else if (fabsf(err_deg) > 25.0f) {
+        bsp_drive_heading(0, err_deg);
+    } else {
+        bsp_drive_heading(150, err_deg);
+    }
+}
+
+static void app_enter_deliver(uint32_t now) {
+    app.state = APP_STATE_DELIVER;
+    app.state_enter_ms = now;
+    app.step_counter = 0;
+    app.log_tick_div = 0;
+    app_show_can_color(app.can_color);
+    BMO_Screen_SetFace(BMO_FACE_HAPPY);
+    app_timer_start(&app.timers, APP_TIMER_STATE, now + APP_DELIVER_TIMEOUT_MS);
+    bsp_ble_send("[BMO] -> DELIVER\r\n");
+    app_step_deliver(now);
+}
+
+static void app_step_release(uint32_t now) {
+    if (app.release_phase == 0) {
+        bsp_motors_set_target_speed(-100.0f, -100.0f);
+        float backed_mm = app.release_start_dist_mm - bsp_get_encoders_avg_dist_mm();
+        if (backed_mm >= 150.0f || (int32_t)(now - app.state_enter_ms) >= 2200) {
+            bsp_motors_brake();
+            app.release_phase = 1;
+        }
+    } else {
+        float rx = 0.0f, ry = 0.0f, r_hdg = 0.0f;
+        bsp_get_pose(&rx, &ry, &r_hdg);
+        float center_hdg = atan2f(-ry, -rx) * 57.2957795f;
+        float err_deg = app_wrap_deg(center_hdg - r_hdg);
+        if (fabsf(err_deg) <= 15.0f) {
+            bsp_motors_brake();
+            app_enter_search();
+            printf("[FSM] RELEASE -> SEARCH (Cleared can, resuming 360 LiDAR scan)\r\n");
+        } else {
+            bsp_drive_heading(0, err_deg);
+        }
+    }
+}
+
+static void app_enter_avoid(uint32_t now, int32_t color_id) {
+    app_timer_stop(&app.timers, APP_TIMER_STATE);
+    app.state = APP_STATE_AVOID;
+    app.can_color = color_id;
+    app.state_enter_ms = now;
+    app.step_counter = 0;
+    app.log_tick_div = 0;
+    app.release_phase = 0;
+    app.release_start_dist_mm = bsp_get_encoders_avg_dist_mm();
+
+    bsp_motors_brake();
+    bsp_gripper_release();
+    bsp_ignore_can_in_front();
+
+    float rx = 0.0f, ry = 0.0f, r_hdg = 0.0f;
+    bsp_get_pose(&rx, &ry, &r_hdg);
+    float turn_deg = (ry > 0.0f) ? -120.0f : 120.0f;
+    app.avoid_target_hdg_deg = app_wrap_deg(r_hdg + turn_deg);
+
+    app_show_can_color(app.can_color);
+    BMO_Screen_SetFace(BMO_FACE_NORMAL);
+    bsp_buzzer_play(BSP_SOUND_BEEP_SHORT);
+    bsp_motors_set_target_speed(-100.0f, -100.0f);
+    app_timer_start(&app.timers, APP_TIMER_STATE, now + APP_AVOID_TIMEOUT_MS);
+    if (color_id == 3) {
+        bsp_ble_send("[BMO] -> AVOID (BLUE)\r\n");
+    } else {
+        bsp_ble_send("[BMO] -> AVOID (UNKNOWN)\r\n");
+    }
+}
+
+static void app_step_avoid(uint32_t now) {
+    if (app.release_phase == 0) {
+        bsp_motors_set_target_speed(-100.0f, -100.0f);
+        float backed_mm = app.release_start_dist_mm - bsp_get_encoders_avg_dist_mm();
+        if (backed_mm >= 150.0f || (int32_t)(now - app.state_enter_ms) >= 2200) {
+            bsp_motors_brake();
+            app.release_phase = 1;
+        }
+    } else {
+        float rx = 0.0f, ry = 0.0f, r_hdg = 0.0f;
+        bsp_get_pose(&rx, &ry, &r_hdg);
+        float err_deg = app_wrap_deg(app.avoid_target_hdg_deg - r_hdg);
+        if (fabsf(err_deg) <= 15.0f) {
+            bsp_motors_brake();
+            app_enter_search();
+            printf("[FSM] AVOID -> SEARCH (Ignored %s can cleared, resuming 360 LiDAR scan)\r\n",
+                   app_color_short_str(app.can_color));
+        } else {
+            bsp_drive_heading(0, err_deg);
+        }
+    }
 }
 
 void app_init(unsigned int task_priority) {
@@ -385,6 +584,7 @@ static void app_handle_event(app_event_t *evt) {
         if (app.state != APP_STATE_ERROR_LOW_BAT) {
             app.state = APP_STATE_ERROR_LOW_BAT;
             bsp_motors_brake();
+            bsp_buzzer_play(BSP_SOUND_ERROR);
             bsp_neopixel_set_rgb(40, 0, 0);
             BMO_Screen_SetFace(BMO_FACE_SHOCK);
             BMO_Screen_Update(now);
@@ -392,7 +592,7 @@ static void app_handle_event(app_event_t *evt) {
         return;
     }
 
-    /* 2. Periodic BMO procedural face / 2D radar map refresh (10 Hz, drift-free) */
+    /* 2. Periodic BMO procedural face / 2D radar map refresh & closed-loop steering (10 Hz, drift-free) */
     if (evt->type == EVT_TIMER && evt->data == APP_TIMER_ANIM) {
         app.next_ui_tick_ms += APP_UI_TICK_MS;
         if ((int32_t)(now - app.next_ui_tick_ms) > 0) {
@@ -400,18 +600,34 @@ static void app_handle_event(app_event_t *evt) {
         }
         app_timer_start(&app.timers, APP_TIMER_ANIM, app.next_ui_tick_ms);
 
+        /* Run 10 Hz motion control step */
+        if (app.state == APP_STATE_APPROACH) {
+            app_step_approach();
+        } else if (app.state == APP_STATE_DELIVER) {
+            app_step_deliver(now);
+        } else if (app.state == APP_STATE_RELEASE) {
+            app_step_release(now);
+        } else if (app.state == APP_STATE_AVOID) {
+            app_step_avoid(now);
+        }
+
         float vbat = (float)bsp_get_battery_mv() / 1000.0f;
         const char *state_str = "IDLE";
+#if (APP_ENABLE_TERM_MAP != 0)
         if (app.state == APP_STATE_MAP_VIEW) {
             state_str = "MAP";
             BMO_Screen_SetFace(BMO_FACE_LIDAR_RADAR);
-        } else if (app.state == APP_STATE_SEARCH) {
+        } else
+#endif
+        if (app.state == APP_STATE_SEARCH) {
             state_str = "SEARCH";
             BMO_Screen_SetFace(APP_SEARCH_FACE);
         } else if (app.state == APP_STATE_APPROACH)     state_str = "APPROACH";
         else if (app.state == APP_STATE_VERIFY_COLOR)   state_str = "COLOR";
         else if (app.state == APP_STATE_GRABBING)       state_str = "GRAB";
+        else if (app.state == APP_STATE_DELIVER)        state_str = "DELIVER";
         else if (app.state == APP_STATE_RELEASE)        state_str = "RELEASE";
+        else if (app.state == APP_STATE_AVOID)          state_str = "AVOID";
         else if (app.state == APP_STATE_ERROR_LOW_BAT)  state_str = "LOW_BAT";
 
         /* Live sensor snapshot (shared by OLED UI, 2D radar map, and console logs) */
@@ -420,6 +636,7 @@ static void app_handle_event(app_event_t *evt) {
         bool can_found = bsp_get_lidar_target(&lidar_d, &lidar_a);
         uint16_t lidar_w = bsp_get_lidar_target_width();
         bsp_get_tof_distances(&tof_l, &tof_r);
+        uint16_t tof_c = bsp_get_tof_center_mm();
 
         if (!can_found) {
             app.lidar_lock_streak = 0;
@@ -428,7 +645,7 @@ static void app_handle_event(app_event_t *evt) {
         float scan_hz = 0.0f;
         const uint16_t *lidar_map = bsp_get_lidar_distances(&scan_hz);
         BMO_Screen_SetRadarMap(lidar_map, BSP_LIDAR_MAP_ZOOM_MM,
-                               can_found, lidar_d, lidar_a, lidar_w, tof_l);
+                               can_found, lidar_d, lidar_a, lidar_w, tof_c);
 
         int32_t rem_ms = (int32_t)APP_COLOR_VERIFY_MS - (int32_t)(now - app.state_enter_ms);
         if (rem_ms < 0) rem_ms = 0;
@@ -438,17 +655,23 @@ static void app_handle_event(app_event_t *evt) {
         uint8_t progress = BMO_SCREEN_PROGRESS_HIDDEN;
         switch (app.state) {
             case APP_STATE_IDLE:
+#if (APP_ENABLE_TERM_MAP != 0)
                 snprintf(line, sizeof(line), "BTN=Start | MAP=2D");
+#else
+                snprintf(line, sizeof(line), "BTN=Start (Ready)");
+#endif
                 break;
+#if (APP_ENABLE_TERM_MAP != 0)
             case APP_STATE_MAP_VIEW:
+#endif
             case APP_STATE_SEARCH:
                 if (can_found)       snprintf(line, sizeof(line), "%umm @ %ucm", lidar_w, (unsigned)((lidar_d + 5u) / 10u));
                 else if (lidar_d > 0) snprintf(line, sizeof(line), "WALL DETECTED");
                 else                 snprintf(line, sizeof(line), "SEARCHING...");
                 break;
             case APP_STATE_APPROACH:
-                if (tof_l < 2000) snprintf(line, sizeof(line), "ToF %umm (<%d)", tof_l, BSP_TOF_GRIPPER_MM);
-                else              snprintf(line, sizeof(line), "Can %ucm -> ToF...", (unsigned)((lidar_d + 5u) / 10u));
+                if (tof_c < 2000) snprintf(line, sizeof(line), "ToF %umm (<%d)", tof_c, BSP_TOF_GRIPPER_MM);
+                else              snprintf(line, sizeof(line), "Can %ucm (%+d)", (unsigned)((app.locked_can_dist_mm + 5u) / 10u), (int)app.locked_can_angle_deg);
                 break;
             case APP_STATE_VERIFY_COLOR:
                 progress = (uint8_t)(100 - (rem_ms * 100) / APP_COLOR_VERIFY_MS);
@@ -457,8 +680,21 @@ static void app_handle_event(app_event_t *evt) {
             case APP_STATE_GRABBING:
                 snprintf(line, sizeof(line), "Grip: %s", app_color_short_str(app.can_color));
                 break;
+            case APP_STATE_DELIVER: {
+                float rx = 0.0f, ry = 0.0f, r_hdg = 0.0f;
+                float zx = 0.0f, zy = 0.0f;
+                bsp_get_pose(&rx, &ry, &r_hdg);
+                bsp_get_zone_coords((uint8_t)app.can_color, &zx, &zy);
+                uint16_t zdist = (uint16_t)hypotf(zx - rx, zy - ry);
+                snprintf(line, sizeof(line), "To %s %ucm",
+                         app_color_short_str(app.can_color), (unsigned)((zdist + 5u) / 10u));
+                break;
+            }
             case APP_STATE_RELEASE:
                 snprintf(line, sizeof(line), "Dropped! Total %u", app.cans_collected);
+                break;
+            case APP_STATE_AVOID:
+                snprintf(line, sizeof(line), "Skip %s", app_color_short_str(app.can_color));
                 break;
             default:
                 snprintf(line, sizeof(line), "Battery LOW!");
@@ -471,13 +707,14 @@ static void app_handle_event(app_event_t *evt) {
         BMO_Screen_Update(now);
 
         /* State-specific telemetry: BLE+USB streamed 2D ASCII radar in MAP_VIEW, 300ms logs elsewhere */
+#if (APP_ENABLE_TERM_MAP != 0)
         if (app.state == APP_STATE_MAP_VIEW) {
             if (app.map_tx_line == 0) {
                 if (++app.log_tick_div >= APP_TERM_MAP_PAUSE_TICKS) {
                     app.log_tick_div = 0;
                     app.step_counter++;
                     app_build_ascii_radar_frame(app.step_counter, lidar_map, can_found,
-                                                lidar_d, lidar_a, lidar_w, tof_l);
+                                                lidar_d, lidar_a, lidar_w, tof_c);
                     for (uint8_t n = 0; n < APP_TERM_MAP_LINES_PER_TICK && app.map_tx_line < TERM_MAP_TOTAL_LINES; n++) {
                         app_send_map_line(term_map_lines[app.map_tx_line++]);
                     }
@@ -490,7 +727,9 @@ static void app_handle_event(app_event_t *evt) {
                     app.map_tx_line = 0;
                 }
             }
-        } else if (++app.log_tick_div >= 3) {
+        } else
+#endif
+        if (++app.log_tick_div >= 3) {
             app.log_tick_div = 0;
 
             if (app.state == APP_STATE_SEARCH) {
@@ -508,25 +747,41 @@ static void app_handle_event(app_event_t *evt) {
                 }
             } else if (app.state == APP_STATE_APPROACH) {
                 app.step_counter++;
-                printf("[APPROACH #%u] ToF: %4u mm (Trigger < %d mm) | LiDAR Can: %4u mm (%+d deg)\r\n",
-                       app.step_counter, tof_l, BSP_TOF_GRIPPER_MM, lidar_d, (int)lidar_a);
+                printf("[APPROACH #%u] ToF_C: %4u mm (< %d mm) | Cliff L:%u R:%u | LiDAR Can: %4u mm (%+d deg)\r\n",
+                       app.step_counter, tof_c, BSP_TOF_GRIPPER_MM, tof_l, tof_r,
+                       app.locked_can_dist_mm, (int)app.locked_can_angle_deg);
             } else if (app.state == APP_STATE_VERIFY_COLOR) {
                 uint16_t r = 0, g = 0, b = 0, c = 0;
                 uint8_t prox = 0;
                 bsp_get_color_raw(&r, &g, &b, &c, &prox);
 
                 app.step_counter++;
-                printf("[VERIFY_COLOR #%u | %ld.%lds rem] Color: %-5s (R:%3u G:%3u B:%3u C:%3u Prox:%3u) | ToF: %3u mm\r\n",
+                printf("[VERIFY_COLOR #%u | %ld.%lds rem] Color: %-5s (R:%3u G:%3u B:%3u C:%3u Prox:%3u) | ToF_C: %3u mm (Cliff L:%u R:%u)\r\n",
                        app.step_counter,
                        (long)(rem_ms / 1000),
                        (long)((rem_ms % 1000) / 100),
                        bsp_get_color_name(),
-                       r, g, b, c, prox, tof_l);
+                       r, g, b, c, prox, tof_c, tof_l, tof_r);
+            } else if (app.state == APP_STATE_DELIVER) {
+                float rx = 0.0f, ry = 0.0f, r_hdg = 0.0f;
+                float zx = 0.0f, zy = 0.0f;
+                bsp_get_pose(&rx, &ry, &r_hdg);
+                bsp_get_zone_coords((uint8_t)app.can_color, &zx, &zy);
+                float dx = zx - rx;
+                float dy = zy - ry;
+                float dist_mm = hypotf(dx, dy);
+                float err_deg = app_wrap_deg(atan2f(dy, dx) * 57.2957795f - r_hdg);
+
+                app.step_counter++;
+                printf("[DELIVER #%u] Pose:(%.0f,%.0f) %.0f deg | Zone %s dist:%.0f mm (err:%+.0f deg)\r\n",
+                       app.step_counter, rx, ry, r_hdg,
+                       app_color_short_str(app.can_color), dist_mm, err_deg);
             }
         }
         return;
     }
 
+#if (APP_ENABLE_TERM_MAP != 0)
     /* 3. Global command: "MAP" forces persistent 2D LiDAR Map View from any state */
     if (evt->type == EVT_BLE_CMD && evt->data == BSP_BLE_CMD_MAP) {
         if (app.state != APP_STATE_ERROR_LOW_BAT) {
@@ -536,6 +791,7 @@ static void app_handle_event(app_event_t *evt) {
         }
         return;
     }
+#endif
 
     /* 4. Main BMO Mission State Machine */
     switch (app.state) {
@@ -543,21 +799,27 @@ static void app_handle_event(app_event_t *evt) {
             if (evt->type == EVT_TIMER && evt->data == APP_TIMER_STATE) {
                 BMO_Screen_SetFace(BMO_FACE_NORMAL);
             } else if (app_is_start_event(evt)) {
+                bsp_pose_reset_and_calibrate();
+                bsp_buzzer_play(BSP_SOUND_MATCH_START);
                 app_enter_search();
                 printf("[FSM] IDLE -> SEARCH (Autonomous 360 LiDAR can hunt started)\r\n");
             }
             break;
 
+#if (APP_ENABLE_TERM_MAP != 0)
         case APP_STATE_MAP_VIEW:
             /* Passive 2D map viewer: no automatic transitions until user sends STOP/BTN or START */
             if (app_is_stop_event(evt)) {
                 app_enter_idle();
                 printf("[FSM] MAP_VIEW -> IDLE\r\n");
             } else if (evt->type == EVT_BLE_CMD && evt->data == BSP_BLE_CMD_START) {
+                bsp_pose_reset_and_calibrate();
+                bsp_buzzer_play(BSP_SOUND_MATCH_START);
                 app_enter_search();
                 printf("[FSM] MAP_VIEW -> SEARCH (Autonomous mission started)\r\n");
             }
             break;
+#endif
 
         case APP_STATE_SEARCH:
             if (app_is_stop_event(evt)) {
@@ -573,13 +835,12 @@ static void app_handle_event(app_event_t *evt) {
                     app.state = APP_STATE_APPROACH;
                     app.step_counter = 0;
                     app.log_tick_div = 0;
+                    app.locked_can_dist_mm = lidar_d;
+                    app.locked_can_angle_deg = lidar_a;
                     bsp_neopixel_set_rgb(35, 18, 0);        /* Orange: can locked, approaching */
                     BMO_Screen_SetFace(BMO_FACE_NORMAL);
-
-                    /* --- Motor & Buzzer commands during Approach ---
-                     * bsp_motors_set_speed(250, 250);
-                     * bsp_buzzer_play(BSP_SOUND_CAN_FOUND);
-                     */
+                    bsp_buzzer_play(BSP_SOUND_CAN_FOUND);
+                    app_step_approach();
                     app_timer_start(&app.timers, APP_TIMER_STATE, now + APP_APPROACH_TIMEOUT_MS);
 
                     printf("[FSM] SEARCH -> APPROACH (Can LOCKED: %u mm @ %u cm, %+d deg)\r\n",
@@ -592,6 +853,8 @@ static void app_handle_event(app_event_t *evt) {
             if (app_is_stop_event(evt)) {
                 app_enter_idle();
                 printf("[FSM] APPROACH -> IDLE (Stopped by user/BLE)\r\n");
+            } else if (evt->type == EVT_LIDAR_TARGET) {
+                app_step_approach();
             } else if (evt->type == EVT_TOF_OBJECT) {
                 app_enter_verify_color(now, evt->data);
             } else if (evt->type == EVT_TIMER && evt->data == APP_TIMER_STATE) {
@@ -615,33 +878,20 @@ static void app_handle_event(app_event_t *evt) {
                     }
                 }
                 if (app.color_match_streak >= 2) {
-                    app_timer_stop(&app.timers, APP_TIMER_STATE);
-                    app.state = APP_STATE_GRABBING;
-                    app.can_color = evt->data;
-                    bsp_motors_brake();
-                    bsp_gripper_grab();
-                    app_show_can_color(app.can_color);     /* Ring: confirmed R / G / B */
-                    BMO_Screen_SetFace(BMO_FACE_HAPPY);
-
-                    // bsp_buzzer_play(BSP_SOUND_GRIP_SUCCESS);
-
-                    app_timer_start(&app.timers, APP_TIMER_STATE, now + 1500);
-                    printf("[FSM] VERIFY_COLOR -> GRABBING (Can color: %s confirmed! Gripper grab)\r\n",
-                           app_color_bilingual_str(evt->data));
+                    if (evt->data == 1 || evt->data == 2) {
+                        app_enter_grabbing(now, evt->data);
+                        printf("[FSM] VERIFY_COLOR -> GRABBING (Can color: %s confirmed! Gripper grab)\r\n",
+                               app_color_bilingual_str(evt->data));
+                    } else {
+                        app_enter_avoid(now, evt->data);
+                        printf("[FSM] VERIFY_COLOR -> AVOID (Can color: %s -> leave in place)\r\n",
+                               app_color_bilingual_str(evt->data));
+                    }
                 }
             } else if (evt->type == EVT_TIMER && evt->data == APP_TIMER_STATE) {
-                /* 5s color timeout fallback: grab can based on ToF proximity, color unknown */
-                app.state = APP_STATE_GRABBING;
-                app.can_color = 0;
-                bsp_motors_brake();
-                bsp_gripper_grab();
-                app_show_can_color(app.can_color);         /* Ring: Yellow = color unknown */
-                BMO_Screen_SetFace(BMO_FACE_HAPPY);
-
-                // bsp_buzzer_play(BSP_SOUND_GRIP_SUCCESS);
-
-                app_timer_start(&app.timers, APP_TIMER_STATE, now + 1500);
-                printf("[FSM] VERIFY_COLOR -> GRABBING (Proximity confirmed, color UNKNOWN -> Yellow. Gripper grab)\r\n");
+                /* 5s color timeout fallback: leave can in place for safety */
+                app_enter_avoid(now, 0);
+                printf("[FSM] VERIFY_COLOR -> AVOID (5s timeout, color UNKNOWN -> leave in place)\r\n");
             }
             break;
 
@@ -650,19 +900,20 @@ static void app_handle_event(app_event_t *evt) {
                 app_enter_idle();
                 printf("[FSM] GRABBING -> IDLE (Stopped by user/BLE)\r\n");
             } else if (evt->type == EVT_TIMER && evt->data == APP_TIMER_STATE) {
-                app.cans_collected++;
-                app.state = APP_STATE_RELEASE;
-                bsp_gripper_release();
-                bsp_neopixel_set_rgb(35, 0, 35);           /* Magenta / Purple */
-                BMO_Screen_SetFace(BMO_FACE_WINK);
+                app_enter_deliver(now);
+                printf("[FSM] GRABBING -> DELIVER (Navigating to %s zone)\r\n",
+                       app_color_short_str(app.can_color));
+            }
+            break;
 
-                /* --- Motors & Buzzer during Release ---
-                 * bsp_motors_set_speed(-150, -150);
-                 * bsp_buzzer_play(BSP_SOUND_CAN_DROPPED);
-                 */
-
-                app_timer_start(&app.timers, APP_TIMER_STATE, now + 1500);
-                printf("[FSM] GRABBING -> RELEASE (Gripper open, can deposited. Total: %u)\r\n", app.cans_collected);
+        case APP_STATE_DELIVER:
+            if (app_is_stop_event(evt)) {
+                app_enter_idle();
+                printf("[FSM] DELIVER -> IDLE (Stopped by user/BLE)\r\n");
+            } else if (evt->type == EVT_TIMER && evt->data == APP_TIMER_STATE) {
+                app_enter_release(now);
+                printf("[FSM] DELIVER -> RELEASE (Delivery timeout, dropping can. Total: %u)\r\n",
+                       app.cans_collected);
             }
             break;
 
@@ -671,14 +922,25 @@ static void app_handle_event(app_event_t *evt) {
                 app_enter_idle();
                 printf("[FSM] RELEASE -> IDLE (Stopped by user/BLE)\r\n");
             } else if (evt->type == EVT_TIMER && evt->data == APP_TIMER_STATE) {
+                bsp_motors_brake();
                 app_enter_search();
-                printf("[FSM] RELEASE -> SEARCH (Resuming 360 LiDAR scan for next can...)\r\n");
+                printf("[FSM] RELEASE -> SEARCH (Timeout, resuming 360 LiDAR scan)\r\n");
+            }
+            break;
+
+        case APP_STATE_AVOID:
+            if (app_is_stop_event(evt)) {
+                app_enter_idle();
+                printf("[FSM] AVOID -> IDLE (Stopped by user/BLE)\r\n");
+            } else if (evt->type == EVT_TIMER && evt->data == APP_TIMER_STATE) {
+                bsp_motors_brake();
+                app_enter_search();
+                printf("[FSM] AVOID -> SEARCH (Timeout, resuming 360 LiDAR scan)\r\n");
             }
             break;
 
         case APP_STATE_ERROR_LOW_BAT:
             bsp_motors_brake();
-            // bsp_buzzer_play(BSP_SOUND_ERROR);
             break;
     }
 }

@@ -12,6 +12,12 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+/* Decay mode calibrated at 20 kHz.
+ * DRV8833_MIN_PERMILLE = 0 keeps PWM linear across [0..1000] so the 100 Hz PI + Feedforward
+ * loop handles the low-speed friction offset smoothly in closed loop. */
+#define DRV8833_USE_SLOW_DECAY  1
+#define DRV8833_MIN_PERMILLE    0
+
 /**
   * @brief Motor operational state
   */
@@ -31,6 +37,7 @@ typedef struct {
     uint32_t           ch_in2;        /* Timer channel for IN2 */
     uint32_t           max_pwm;       /* Timer period (ARR) */
     int8_t             inverted;      /* Direction inversion factor (+1 or -1) */
+    float              scale;         /* Per-motor trim scale factor [0.5..1.2] */
     int16_t            current_speed; /* Current speed [-1000..+1000] */
     drv8833_state_t    state;         /* Motor state */
 } drv8833_t;
@@ -52,6 +59,11 @@ HAL_StatusTypeDef DRV8833_Init(drv8833_t *motor, TIM_HandleTypeDef *htim, uint32
   * @param  speed_permille: Speed value clamped between -1000 and +1000
   */
 void DRV8833_SetSpeed(drv8833_t *motor, int16_t speed_permille);
+
+/**
+  * @brief  Set per-motor trim scale factor (e.g. 0.96f to balance faster left wheel)
+  */
+void DRV8833_SetScale(drv8833_t *motor, float scale);
 
 /**
   * @brief  Set raw PWM pulse width directly
