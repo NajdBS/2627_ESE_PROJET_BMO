@@ -16,7 +16,6 @@
 - [3. Validation matérielle & Tests unitaires PCB](#3-validation-matérielle--tests-unitaires-pcb)
 - [4. Alimentation](#4-alimentation)
 - [5. Problèmes rencontrés et corrections](#5-problèmes-rencontrés-et-corrections)
-- [6. Reste à compléter](#6-reste-à-compléter)
 
 ---
 
@@ -247,19 +246,3 @@ flowchart LR
 | 5 | Pas de +5V sur batterie, réglages du chargeur perdus après 40 s | BQ25896 : boost désactivé au reset (`OTG_CONFIG = 0`) et watchdog I2C de 40 s | le firmware coupe le watchdog et active le boost (REG03, REG0A = `0x72`) : [`bq25896.c`](../firmware/BSP/bq25896/bq25896.c), option `PCB_ENABLE_5V_BOOST_ON_BATTERY` des tests | corrigé : +5V présent sur batterie (3.1, étape 6) |
 | 6 | Erreurs de sérigraphie sur les cartes fabriquées | étiquettes de connecteurs | J5 (couleur) : broche notée `T2_INT` au lieu de `COLOR_INT` ; J9 : « BLUTOOTH » | à corriger à la prochaine révision (aucun effet électrique) |
 | 7 | Réglage d'horloge du firmware incompatible avec le quartz | le firmware suppose un quartz de 8 MHz (`HSE_VALUE` = 8 MHz dans [`stm32g4xx_hal_conf.h:118`](../firmware/Inc/stm32g4xx_hal_conf.h#L118) et le `.ioc`, `PLLM = /2` dans [`main.c:185`](../firmware/Src/main.c#L185)) alors que Y1 fait 16 MHz : VCO = 16 / 2 × 85 = 680 MHz, au-delà des 344 MHz maximum (DS12288 tableau 46, p.123) | `HSE_VALUE` = 16 MHz dans le `.ioc` et `PLLM = /4` : VCO = 16 / 4 × 85 = 340 MHz, SYSCLK = 340 / 2 = 170 MHz | **ouvert** dans le code du dépôt ; la carte tourne à 170 MHz avec le firmware de test (`TEST_02`, 3.2) |
-
----
-
-## 6. Reste à compléter
-
-- [ ] Photo du PCB nu, reprises éventuelles (section 2)
-- [x] Chemin USB-C → JP1 → +5V (vidéo du `TEST_02`, section 3.1)
-- [ ] Charge de la batterie par l'USB-C (LED D4) et tension sur `TP4` (section 3.1)
-- [x] `TEST_01` et `TEST_02` : vidéo et capture UART (section 3.2)
-- [ ] Captures UART de `TEST_00` et de `TEST_03` à `TEST_13`, relevés à l'oscilloscope (section 3.2)
-- [ ] Mesure du courant sur batterie, robot en mouvement (section 4.3)
-- [ ] Correction de l'horloge dans le code du dépôt : `HSE_VALUE` = 16 MHz et `PLLM = /4`, comme le firmware de test (section 5, point 7)
-
----
-
-<sub>Schéma PDF généré avec kicad-cli 10.0.4 à partir du projet `BMO/` (07/12/2026). Vues 3D capturées dans la visionneuse 3D de KiCad. GIF tirés des vidéos des tests. Conception de la carte : Najd BEN SAAD, Achraf AHAL, Yassin GARAFI.</sub>
