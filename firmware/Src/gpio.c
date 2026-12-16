@@ -58,12 +58,10 @@ void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(GPIOA, MOT_nSLEEP_Pin|LED_STATUS_Pin|BLE_EN_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(EXT_PB13_GPIO_Port, EXT_PB13_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(XSHUT_TOF_C_GPIO_Port, XSHUT_TOF_C_Pin, GPIO_PIN_RESET);
 
-  /*Configure GPIO pins : USER_BTN_Pin INT_TOF_R_Pin COLOR_INT_Pin MOT_nFAULT_Pin
-                           CHARGER_INT_Pin */
-  GPIO_InitStruct.Pin = USER_BTN_Pin|INT_TOF_R_Pin|COLOR_INT_Pin|MOT_nFAULT_Pin
-                          |CHARGER_INT_Pin;
+  /*Configure GPIO pins : USER_BTN_Pin INT_TOF_R_Pin COLOR_INT_Pin MOT_nFAULT_Pin */
+  GPIO_InitStruct.Pin = USER_BTN_Pin|INT_TOF_R_Pin|COLOR_INT_Pin|MOT_nFAULT_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_IT_FALLING;
   GPIO_InitStruct.Pull = GPIO_PULLUP;
   HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
@@ -82,24 +80,30 @@ void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
-  /*Configure GPIO pin : INT_TOF_L_Pin */
-  GPIO_InitStruct.Pin = INT_TOF_L_Pin;
+  /*Configure GPIO pins : INT_TOF_L_Pin INT_TOF_C_Pin */
+  GPIO_InitStruct.Pin = INT_TOF_L_Pin|INT_TOF_C_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_IT_FALLING;
   GPIO_InitStruct.Pull = GPIO_PULLUP;
-  HAL_GPIO_Init(INT_TOF_L_GPIO_Port, &GPIO_InitStruct);
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
-  /*Configure GPIO pin : EXT_PB13_Pin */
-  GPIO_InitStruct.Pin = EXT_PB13_Pin;
+  /*Configure GPIO pin : XSHUT_TOF_C_Pin */
+  GPIO_InitStruct.Pin = XSHUT_TOF_C_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(EXT_PB13_GPIO_Port, &GPIO_InitStruct);
+  HAL_GPIO_Init(XSHUT_TOF_C_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pin : PWR_BUTTON_Pin */
   GPIO_InitStruct.Pin = PWR_BUTTON_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_IT_FALLING;
   GPIO_InitStruct.Pull = GPIO_PULLUP;
   HAL_GPIO_Init(PWR_BUTTON_GPIO_Port, &GPIO_InitStruct);
+
+  /*Configure GPIO pin : CHARGER_INT_Pin */
+  GPIO_InitStruct.Pin = CHARGER_INT_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_PULLUP;
+  HAL_GPIO_Init(CHARGER_INT_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pin : FG_GPOUT_Pin */
   GPIO_InitStruct.Pin = FG_GPOUT_Pin;

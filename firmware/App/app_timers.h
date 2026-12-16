@@ -34,7 +34,6 @@
 /* BMO Application Timer Identifiers */
 typedef enum {
     APP_TIMER_ANIM = 0,    /* Procedural facial animation tick (10 Hz) */
-    APP_TIMER_HUD,         /* Telemetry & radar screen update tick */
     APP_TIMER_STATE,       /* State machine non-blocking delay / timeout */
     APP_TIMER_COUNT        /* Total allocated software timers */
 } app_timer_id_t;

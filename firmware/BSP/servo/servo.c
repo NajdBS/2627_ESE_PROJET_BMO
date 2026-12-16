@@ -15,7 +15,7 @@ HAL_StatusTypeDef SERVO_Init(servo_t *servo, TIM_HandleTypeDef *htim, uint32_t c
 
     servo->htim = htim;
     servo->channel = channel;
-    servo->angle = 90;
+    servo->angle = SERVO_GRIPPER_OPEN_DEG;
 
     if (HAL_TIM_PWM_Start(servo->htim, servo->channel) != HAL_OK) {
         return HAL_ERROR;
@@ -36,12 +36,15 @@ void SERVO_SetAngle(servo_t *servo, uint8_t angle)
         return;
     }
 
-    if (angle > 180) {
-        angle = 180;
+    if (angle < SERVO_ANGLE_MIN_DEG) {
+        angle = SERVO_ANGLE_MIN_DEG;
+    } else if (angle > SERVO_ANGLE_MAX_DEG) {
+        angle = SERVO_ANGLE_MAX_DEG;
     }
 
-    /* Map 0..180 deg to 1000..2000 us */
-    uint16_t pulse = SERVO_MIN_PULSE_US + ((uint32_t)angle * (SERVO_MAX_PULSE_US - SERVO_MIN_PULSE_US)) / 180;
+    /* Map 0..180 deg to 500..2500 us (70 deg -> 1278 us, 120 deg -> 1833 us) */
+    uint16_t pulse = (uint16_t)(SERVO_MIN_PULSE_US
+                   + (((uint32_t)angle * (SERVO_MAX_PULSE_US - SERVO_MIN_PULSE_US) + 90U) / 180U));
 
     SERVO_SetPulse(servo, pulse);
     servo->angle = angle;

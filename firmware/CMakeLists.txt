@@ -47,7 +47,6 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # BSP Hardware Drivers
     BSP/ssd1306/ssd1306.c
     BSP/ssd1306/ssd1306_fonts.c
-    BSP/ssd1306/ssd1306_tests.c
     BSP/ydlidar_x2/ydlidar_x2.c
     BSP/drv8833/drv8833.c
     BSP/encoder/encoder.c
@@ -107,9 +106,5 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
     # Add user defined libraries
 )
 
-# Enable float formatting support for printf/snprintf
-target_link_options(${CMAKE_PROJECT_NAME} PRIVATE
-    -u _printf_float
-    -Wl,-u,_printf_float
-)
+# Float formatting in printf/snprintf is intentionally disabled (saves ~6 KB Flash; use integer formatting)
 

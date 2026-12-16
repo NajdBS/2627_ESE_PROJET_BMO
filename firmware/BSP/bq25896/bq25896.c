@@ -86,7 +86,7 @@ HAL_StatusTypeDef BQ25896_Init(bq25896_t *dev, I2C_HandleTypeDef *hi2c)
     /* REG06: VREG = 4.192 V, BATLOWV = 3.0 V, VRECHG = 100 mV (0x5A) */
     (void)BQ25896_WriteReg(dev, BQ25896_REG06, BQ25896_CFG_REG06_VREG);
 
-    /* REG0A: Boost preset 4.998 V, 1.2 A limit (0x72) */
+    /* REG0A: Boost preset 4.998 V, forced PWM (PFM_OTG_DIS=1), 2.15 A limit (0x7E) */
     (void)BQ25896_WriteReg(dev, BQ25896_REG0A, BQ25896_CFG_REG0A_BOOST);
 
     dev->initialized = true;

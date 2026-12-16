@@ -22,13 +22,19 @@
 typedef enum {
     BLE_CMD_NONE = 0,
     BLE_CMD_START,      /* "START" or "S" */
-    BLE_CMD_STOP,       /* "STOP", "HALT", "IDLE", or "H" */
+    BLE_CMD_STOP,       /* "STOP" */
     BLE_CMD_RESET,      /* "RESET" or "RST" */
     BLE_CMD_MAP,        /* "MAP" or "M" (force persistent 2D LiDAR map view) */
     BLE_CMD_MANUAL_FWD, /* "FWD" or "F" */
     BLE_CMD_MANUAL_BWD, /* "BWD" or "B" */
     BLE_CMD_MANUAL_LFT, /* "LFT" or "L" */
     BLE_CMD_MANUAL_RGT, /* "RGT" or "R" */
+    BLE_CMD_PWR,        /* "PWR" or "OFF" (remote standby/charge on USB, Ship Mode on battery) */
+    BLE_CMD_STATUS,     /* "STATUS" or "?" (battery, pose, arena, cans, buzzer) */
+    BLE_CMD_BUZZ,       /* "BUZZ" (toggle buzzer mute ON/OFF at runtime) */
+    BLE_CMD_GRAB,       /* "GRAB" (close gripper jaws in IDLE) */
+    BLE_CMD_OPEN,       /* "OPEN" (open gripper jaws in IDLE) */
+    BLE_CMD_TELEM,      /* "TELEM" or "T" (toggle OLED telemetry dashboard) */
     BLE_CMD_CUSTOM      /* Unrecognized command string */
 } ble_command_type_t;
 

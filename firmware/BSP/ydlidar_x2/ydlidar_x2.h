@@ -14,7 +14,6 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define YDLIDAR_X2_BAUDRATE             115200
 #define YDLIDAR_X2_DMA_BUF_SIZE         1024
 #define YDLIDAR_X2_DEG_COUNT            360
 #define YDLIDAR_X2_MAX_PACKET_SIZE      140

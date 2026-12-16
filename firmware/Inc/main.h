@@ -100,8 +100,11 @@ void Error_Handler(void);
 #define INT_TOF_L_Pin GPIO_PIN_10
 #define INT_TOF_L_GPIO_Port GPIOB
 #define INT_TOF_L_EXTI_IRQn EXTI15_10_IRQn
-#define EXT_PB13_Pin GPIO_PIN_13
-#define EXT_PB13_GPIO_Port GPIOB
+#define INT_TOF_C_Pin GPIO_PIN_12
+#define INT_TOF_C_GPIO_Port GPIOB
+#define INT_TOF_C_EXTI_IRQn EXTI15_10_IRQn
+#define XSHUT_TOF_C_Pin GPIO_PIN_13
+#define XSHUT_TOF_C_GPIO_Port GPIOB
 #define NEOPIXEL_Pin GPIO_PIN_14
 #define NEOPIXEL_GPIO_Port GPIOB
 #define SERVO_PINCE_Pin GPIO_PIN_6
@@ -127,7 +130,6 @@ void Error_Handler(void);
 #define BLE_RX_GPIO_Port GPIOC
 #define CHARGER_INT_Pin GPIO_PIN_12
 #define CHARGER_INT_GPIO_Port GPIOC
-#define CHARGER_INT_EXTI_IRQn EXTI15_10_IRQn
 #define FG_GPOUT_Pin GPIO_PIN_2
 #define FG_GPOUT_GPIO_Port GPIOD
 #define MPU_INT_Pin GPIO_PIN_4

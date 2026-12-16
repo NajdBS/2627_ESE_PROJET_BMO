@@ -44,8 +44,7 @@ static ble_command_type_t BLE_ClassifyCommand(const char *cmd)
     if (strcmp(norm, "START") == 0 || strcmp(norm, "S") == 0) {
         return BLE_CMD_START;
     }
-    if (strcmp(norm, "STOP") == 0 || strcmp(norm, "H") == 0 ||
-        strcmp(norm, "HALT") == 0 || strcmp(norm, "IDLE") == 0) {
+    if (strcmp(norm, "STOP") == 0) {
         return BLE_CMD_STOP;
     }
     if (strcmp(norm, "RESET") == 0 || strcmp(norm, "RST") == 0) {
@@ -65,6 +64,24 @@ static ble_command_type_t BLE_ClassifyCommand(const char *cmd)
     }
     if (strcmp(norm, "R") == 0 || strcmp(norm, "RGT") == 0) {
         return BLE_CMD_MANUAL_RGT;
+    }
+    if (strcmp(norm, "PWR") == 0 || strcmp(norm, "OFF") == 0) {
+        return BLE_CMD_PWR;
+    }
+    if (strcmp(norm, "STATUS") == 0 || strcmp(norm, "?") == 0) {
+        return BLE_CMD_STATUS;
+    }
+    if (strcmp(norm, "BUZZ") == 0) {
+        return BLE_CMD_BUZZ;
+    }
+    if (strcmp(norm, "GRAB") == 0) {
+        return BLE_CMD_GRAB;
+    }
+    if (strcmp(norm, "OPEN") == 0) {
+        return BLE_CMD_OPEN;
+    }
+    if (strcmp(norm, "TELEM") == 0 || strcmp(norm, "T") == 0) {
+        return BLE_CMD_TELEM;
     }
 
     return BLE_CMD_CUSTOM;

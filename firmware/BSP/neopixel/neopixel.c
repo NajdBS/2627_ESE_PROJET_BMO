@@ -13,10 +13,9 @@ extern TIM_HandleTypeDef htim15;
 extern DMA_HandleTypeDef hdma_tim15_ch1;
 
 /* WS2812B Timing Constants @ 170 MHz (ARR = 212, T = 1.25 us)
- * High bit (1): ~0.8 us high -> 135
- * Low bit (0):  ~0.4 us high -> 67
+ * Low bit (0):  ~0.4 us high -> PWM_LO = 67
+ * High bit (1): ~0.8 us high -> PWM_LO << 1 = 134
  */
-#define PWM_HI          (135)
 #define PWM_LO          (67)
 
 #define NUM_BPP         (3)  /* WS2812B: 3 bytes per pixel (GRB) */

@@ -24,7 +24,6 @@
 #include "app.h"
 #include "debounce.h"
 #include "ssd1306.h"
-#include "ssd1306_fonts.h"
 #include "drv8833.h"
 #include "encoder.h"
 #include "servo.h"
@@ -39,18 +38,13 @@
 #include "ble.h"
 #include "pid.h"
 
-#define BSP_OLED_WIDTH          128
-#define BSP_OLED_HEIGHT         64
-
-static const SSD1306_Font_t *const OLED_FONT = &Font_6x8;
-
 #define BSP_TASK_STACK_DEPTH    512     /* in 32-bit words */
 #define BSP_POLL_PERIOD_MS      10      /* real-time 10 ms period (100 Hz) */
 #define BSP_DISPLAY_STACK_DEPTH 256     /* in 32-bit words */
 
 #define BSP_HEARTBEAT_PERIOD_MS 500
 #define BSP_TOF_PERIOD_MS       100
-#define BSP_COLOR_PERIOD_MS     200
+#define BSP_COLOR_PERIOD_MS     100     /* 10 Hz APDS-9960 polling (matches ToF_C for close-range fusion) */
 #define BSP_POWER_PERIOD_MS     1000
 #define BSP_WD_RESET_PERIOD_MS  10000   /* BQ25896 charger watchdog refresh every 10 s */
 
@@ -113,7 +107,7 @@ typedef struct {
     mpu6050_t         imu;
     vl53l0x_t         tof_left;
     vl53l0x_t         tof_right;
-    vl53l0x_t         tof_center;       /* Dedicated Center Can / Gripper ToF (EXT_PB13 -> 0x32) */
+    vl53l0x_t         tof_center;       /* Dedicated Center Can / Gripper ToF (XSHUT_TOF_C / PB13 -> 0x32) */
     apds9960_t        color;
     ydlidar_x2_t      lidar;
 
@@ -144,6 +138,8 @@ typedef struct {
     float             zone_red_y_mm;
     float             zone_green_x_mm;
     float             zone_green_y_mm;
+    float             dynamic_zone_radius_mm;
+    float             dynamic_table_margin_mm;
     float             ignored_can_x_mm[BSP_MAX_IGNORED_CANS];
     float             ignored_can_y_mm[BSP_MAX_IGNORED_CANS];
     uint8_t           ignored_can_count;
@@ -154,6 +150,14 @@ typedef struct {
     uint32_t          last_color_ms;
     uint32_t          last_power_ms;
     uint32_t          last_wd_reset_ms;
+    uint32_t          last_np_ms;
+
+    /* NeoPixel animation state */
+    bsp_neopixel_anim_t np_anim;
+    uint8_t           np_base_r;
+    uint8_t           np_base_g;
+    uint8_t           np_base_b;
+    uint32_t          np_anim_start_ms;
 
     /* Hardware presence & health flags */
     bool              display_present;
@@ -172,7 +176,10 @@ typedef struct {
     bool              charger_ok;
     bool              ble_ok;
     bool              lidar_motor_on;
+    uint8_t           lidar_pwm_cur;
     bool              boost_desired;
+    bool              walls_calibrated;
+    bool              buzzer_enabled;
 } bsp_ctx_t;
 
 static bsp_ctx_t bsp_ctx;
@@ -180,6 +187,7 @@ static bsp_ctx_t bsp_ctx;
 static void bsp_task(void *unused);
 static void bsp_process(void);
 static void bsp_display_task(void *unused);
+static void bsp_neopixel_render_frame(bsp_ctx_t *ctx, uint32_t now_ms);
 
 static bool bsp_init_tof(vl53l0x_t *dev, GPIO_TypeDef *xshut_port, uint16_t xshut_pin,
                          uint8_t addr_8bit, const char *label) {
@@ -210,12 +218,21 @@ void bsp_init(unsigned int task_priority) {
     if (BQ25896_Init(&ctx->charger, &hi2c1) == HAL_OK) {
         (void)BQ25896_DisableWatchdog(&ctx->charger);
         ctx->boost_desired = true;
+        HAL_Delay(5);
         (void)BQ25896_SetBoostMode(&ctx->charger, true);
+        HAL_Delay(50);
+        (void)BQ25896_Update(&ctx->charger);
         ctx->charger_ok = true;
-        printf("[BSP] BQ25896 Charger (I2C1 0x%02X): OK (VBUS: %u mV, VBAT: %u mV, Boost 5V: ON)\r\n",
+        const char *rail_5v = bsp_power_is_usb_connected()
+                              ? "USB (Boost armed)"
+                              : (ctx->charger.vbus_status == BQ_VBUS_OTG ? "Boost OTG ON" : "Boost OFF!");
+        printf("[BSP] BQ25896 Charger (I2C1 0x%02X): OK (VBUS: %u mV, VBAT: %u mV, 5V: %s, ST:%u FLT:0x%02X)\r\n",
                ctx->charger.i2c_addr >> 1,
                ctx->charger.vbus_mv,
-               ctx->charger.vbat_mv);
+               ctx->charger.vbat_mv,
+               rail_5v,
+               (unsigned)ctx->charger.vbus_status,
+               (unsigned)(ctx->charger.fault_latched | ctx->charger.fault_current));
     } else {
         printf("[BSP] BQ25896 Charger (I2C1): Not detected\r\n");
     }
@@ -236,7 +253,12 @@ void bsp_init(unsigned int task_priority) {
     np_led_render();
     HAL_Delay(10);
     ctx->neopixel_ok = true;
-    printf("[BSP] NeoPixel (TIM15 CH1 / PB14): OK\r\n");
+#if (BSP_NEOPIXEL_ENABLE != 0)
+    printf("[BSP] NeoPixel (TIM15 CH1 / PB14): OK (%u%%)\r\n", (unsigned)BSP_NEOPIXEL_BRIGHTNESS_PCT);
+    bsp_neopixel_set_anim(BSP_NP_BOOT_RAINBOW, 0, 0, 0);
+#else
+    printf("[BSP] NeoPixel (TIM15 CH1 / PB14): OFF (BSP_NEOPIXEL_ENABLE=0)\r\n");
+#endif
 
     /* DRV8833 dual DC motors | Periph: TIM3_CH1..CH4 | Addr: N/A | Pins: PA6, PA7, PB0, PB1 */
     if (htim3.Instance != NULL) {
@@ -276,8 +298,13 @@ void bsp_init(unsigned int task_priority) {
     /* Passive buzzer | Periph: TIM17_CH1 | Addr: N/A | Pins: PB5 */
     if (BUZZER_Init(&ctx->buzzer, &htim17, TIM_CHANNEL_1)) {
         ctx->buzzer_ok = true;
-        printf("[BSP] Buzzer (TIM17 CH1 / PB5): OK\r\n");
-        BUZZER_PlaySound(&ctx->buzzer, BMO_SOUND_BOOT);
+        ctx->buzzer_enabled = (BSP_BUZZER_ENABLE != 0);
+        if (ctx->buzzer_enabled) {
+            printf("[BSP] Buzzer (TIM17 CH1 / PB5): OK\r\n");
+            BUZZER_PlaySound(&ctx->buzzer, BMO_SOUND_BOOT);
+        } else {
+            printf("[BSP] Buzzer (TIM17 CH1 / PB5): MUTED (send BUZZ to enable)\r\n");
+        }
     }
 
     /* --- 4. Sensors --- */
@@ -292,8 +319,11 @@ void bsp_init(unsigned int task_priority) {
         ctx->imu_ok = true;
         printf("[BSP] MPU-6050 IMU (0x68): OK\r\n");
         if (MPU6050_Calibrate(&ctx->imu, 150)) {
-            printf("[BSP] MPU-6050 IMU: Calibrated (Gyro Z offset = %.2f deg/s)\r\n",
-                   ctx->imu.gyro_z_offset);
+            int32_t gz_c = (int32_t)lroundf(ctx->imu.gyro_z_offset * 100.0f);
+            const char *gz_sign = (gz_c < 0) ? "-" : "";
+            int32_t gz_abs = (gz_c < 0) ? -gz_c : gz_c;
+            printf("[BSP] MPU-6050 IMU: Calibrated (Gyro Z offset = %s%ld.%02ld deg/s)\r\n",
+                   gz_sign, (long)(gz_abs / 100), (long)(gz_abs % 100));
         }
     } else {
         printf("[BSP] MPU-6050 IMU (I2C1/I2C3): Not detected (using encoder odometry)\r\n");
@@ -302,21 +332,21 @@ void bsp_init(unsigned int task_priority) {
     /* VL53L0X ToF Sensors Architecture:
      * - Left Cliff ToF (PC2 / XSHUT_TOF_L -> 0x30): Floor sensor pointing down on front-left.
      * - Right Cliff ToF (PC3 / XSHUT_TOF_R -> 0x31): Floor sensor pointing down on front-right.
-     * - Center ToF (PB13 / EXT_PB13 -> 0x32): Dedicated Can / Gripper sensor inside jaw.
+     * - Center ToF (PB13 / XSHUT_TOF_C -> 0x32): Dedicated Can / Gripper sensor inside jaw.
      */
     ctx->tof_left_mm   = 65535;
     ctx->tof_right_mm  = 65535;
     ctx->tof_center_mm = 65535;
     HAL_GPIO_WritePin(XSHUT_TOF_L_GPIO_Port, XSHUT_TOF_L_Pin, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(XSHUT_TOF_R_GPIO_Port, XSHUT_TOF_R_Pin, GPIO_PIN_RESET);
-    HAL_GPIO_WritePin(EXT_PB13_GPIO_Port, EXT_PB13_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(XSHUT_TOF_C_GPIO_Port, XSHUT_TOF_C_Pin, GPIO_PIN_RESET);
     HAL_Delay(10);
 
     ctx->tof_left_ok = bsp_init_tof(&ctx->tof_left, XSHUT_TOF_L_GPIO_Port, XSHUT_TOF_L_Pin,
                                     VL53L0X_ADDR_LEFT_8BIT, "Left Cliff (PC2)");
     ctx->tof_right_ok = bsp_init_tof(&ctx->tof_right, XSHUT_TOF_R_GPIO_Port, XSHUT_TOF_R_Pin,
                                      VL53L0X_ADDR_RIGHT_8BIT, "Right Cliff (PC3)");
-    ctx->tof_center_ok = bsp_init_tof(&ctx->tof_center, EXT_PB13_GPIO_Port, EXT_PB13_Pin,
+    ctx->tof_center_ok = bsp_init_tof(&ctx->tof_center, XSHUT_TOF_C_GPIO_Port, XSHUT_TOF_C_Pin,
                                       VL53L0X_ADDR_CENTER_8BIT, "Center Gripper (PB13)");
 
     /* APDS-9960 color & proximity sensor | Periph: I2C3 | Addr: 0x39 | Pins: PC8 SCL, PC9 SDA */
@@ -446,8 +476,9 @@ static void bsp_task(void *unused) {
  * - MOT_nFAULT   (PC0  / EXTI0)     : Instant PWM shutdown on motor stall / over-current (<1 us)
  * - MPU_INT      (PB4  / EXTI4)     : IMU raw data ready notification
  * - INT_TOF_L    (PB10 / EXTI15_10) : Left ToF distance measurement complete
+ * - INT_TOF_C    (PB12 / EXTI15_10) : Center ToF distance measurement complete
  * - INT_TOF_R    (PC14 / EXTI15_10) : Right ToF distance measurement complete
- * - CHARGER_INT  (PC12 / EXTI15_10) : BQ25896 USB plug/unplug & charge fault alert
+ * - (CHARGER_INT PC12 n'est plus sur EXTI12, partage avec PB12 ; chargeur lu par polling I2C 1 Hz)
  * - COLOR_INT    (PC15 / EXTI15_10) : APDS-9960 can detected by threshold without I2C polling
  * - FG_GPOUT     (PD2  / EXTI2)     : BQ27220 critical low-battery hardware shutdown alert
  * Currently, periodic 100 Hz polling is used for stability and deterministic bringup.
@@ -469,16 +500,12 @@ typedef struct {
     uint16_t best_any_dist;
     int16_t  best_any_angle;
     uint16_t best_any_width;
-    uint16_t wall_left_mm;
-    uint16_t wall_right_mm;
-    uint16_t wall_front_mm;
-    uint16_t wall_back_mm;
 } lidar_scan_res_t;
 
 static void bsp_eval_cluster(const bsp_ctx_t *ctx, uint16_t start_deg,
                              uint16_t first_step, uint16_t last_step,
                              uint16_t min_d, uint16_t hit_count, lidar_scan_res_t *res) {
-    if (hit_count < 2 || min_d < BSP_LIDAR_MIN_DIST_MM || min_d > 2000) {
+    if (hit_count < 2 || min_d < BSP_LIDAR_MIN_DIST_MM || min_d > BSP_LIDAR_MAX_DIST_MM) {
         return;
     }
 
@@ -488,28 +515,7 @@ static void bsp_eval_cluster(const bsp_ctx_t *ctx, uint16_t start_deg,
     int16_t  center_deg = (center_u16 > 180) ? ((int16_t)center_u16 - 360) : (int16_t)center_u16;
     int16_t  abs_deg    = (center_deg < 0) ? -center_deg : center_deg;
 
-    /* Track cardinal border walls (wide clusters) even beyond can lock range */
-    if (width_mm >= BSP_WALL_MIN_WIDTH_MM) {
-        if (center_deg >= -120 && center_deg <= -60 && min_d <= 1500) {
-            if (res->wall_left_mm == 0 || min_d < res->wall_left_mm) {
-                res->wall_left_mm = min_d;
-            }
-        } else if (center_deg >= 60 && center_deg <= 120 && min_d <= 1500) {
-            if (res->wall_right_mm == 0 || min_d < res->wall_right_mm) {
-                res->wall_right_mm = min_d;
-            }
-        } else if (abs_deg <= 30) {
-            if (res->wall_front_mm == 0 || min_d < res->wall_front_mm) {
-                res->wall_front_mm = min_d;
-            }
-        } else if (abs_deg >= 150) {
-            if (res->wall_back_mm == 0 || min_d < res->wall_back_mm) {
-                res->wall_back_mm = min_d;
-            }
-        }
-    }
-
-    if (abs_deg > BSP_LIDAR_SCAN_HALF_DEG || min_d > BSP_LIDAR_MAX_DIST_MM) {
+    if (abs_deg > BSP_LIDAR_SCAN_HALF_DEG) {
         return;
     }
 
@@ -527,13 +533,26 @@ static void bsp_eval_cluster(const bsp_ctx_t *ctx, uint16_t start_deg,
         float can_y = ctx->pose_y_mm + (float)min_d * sinf(world_rad);
 
         bool in_red_zone = hypotf(can_x - ctx->zone_red_x_mm,
-                                  can_y - ctx->zone_red_y_mm) <= (float)BSP_ZONE_RADIUS_MM;
+                                  can_y - ctx->zone_red_y_mm) <= ctx->dynamic_zone_radius_mm;
         bool in_green_zone = hypotf(can_x - ctx->zone_green_x_mm,
-                                    can_y - ctx->zone_green_y_mm) <= (float)BSP_ZONE_RADIUS_MM;
-        bool inside_table = (can_x >= ctx->table_x_min_mm + (float)BSP_TABLE_MARGIN_MM) &&
-                            (can_x <= ctx->table_x_max_mm - (float)BSP_TABLE_MARGIN_MM) &&
-                            (can_y >= ctx->table_y_min_mm + (float)BSP_TABLE_MARGIN_MM) &&
-                            (can_y <= ctx->table_y_max_mm - (float)BSP_TABLE_MARGIN_MM);
+                                    can_y - ctx->zone_green_y_mm) <= ctx->dynamic_zone_radius_mm;
+#if (BSP_ARENA_TEST_BOX != 0)
+        /* Also exclude full left/right drop strips behind/around zones to ignore arena corners */
+        if (can_y <= ctx->zone_red_y_mm + 45.0f) {
+            in_red_zone = true;
+        }
+        if (can_y >= ctx->zone_green_y_mm - 45.0f) {
+            in_green_zone = true;
+        }
+#endif
+        bool inside_table = true;
+#if (BSP_LIDAR_FILTER_INSIDE_TABLE != 0)
+        float m = ctx->dynamic_table_margin_mm;
+        inside_table = (can_x >= ctx->table_x_min_mm + m) &&
+                       (can_x <= ctx->table_x_max_mm - m) &&
+                       (can_y >= ctx->table_y_min_mm + m) &&
+                       (can_y <= ctx->table_y_max_mm - m);
+#endif
         bool is_ignored = false;
         for (uint8_t i = 0; i < ctx->ignored_can_count; i++) {
             if (hypotf(can_x - ctx->ignored_can_x_mm[i],
@@ -551,7 +570,7 @@ static void bsp_eval_cluster(const bsp_ctx_t *ctx, uint16_t start_deg,
     }
 }
 
-/* Segment 360-deg LiDAR point cloud into clusters and collect walls + closest valid can */
+/* Segment 360-deg LiDAR point cloud into clusters and find closest valid can */
 static void bsp_lidar_scan_clusters(const bsp_ctx_t *ctx, lidar_scan_res_t *res) {
     res->best_can_dist  = 65535;
     res->best_can_angle = 0;
@@ -559,10 +578,6 @@ static void bsp_lidar_scan_clusters(const bsp_ctx_t *ctx, lidar_scan_res_t *res)
     res->best_any_dist  = 65535;
     res->best_any_angle = 0;
     res->best_any_width = 0;
-    res->wall_left_mm   = 0;
-    res->wall_right_mm  = 0;
-    res->wall_front_mm  = 0;
-    res->wall_back_mm   = 0;
 
     /* 1. Find a clean angular seam (empty ray or depth jump) so no wall is cut at 0 deg */
     uint16_t start_deg = 0;
@@ -864,28 +879,55 @@ static void bsp_process(void) {
         BUZZER_Process(&ctx->buzzer, now);
     }
 
+#if (BSP_NEOPIXEL_ENABLE != 0)
+    if (ctx->neopixel_ok &&
+        ctx->np_anim != BSP_NP_OFF &&
+        ctx->np_anim != BSP_NP_SOLID &&
+        (int32_t)(now - ctx->last_np_ms) >= 40) {
+        ctx->last_np_ms = now;
+        bsp_neopixel_render_frame(ctx, now);
+    }
+#endif
+
     if (ctx->lidar_ok) {
+        /* Soft-start LiDAR motor PWM (0 -> 65% over ~130 ms) to limit 5V Boost inrush */
+        if (ctx->lidar_motor_on && ctx->lidar_pwm_cur < 65u) {
+            ctx->lidar_pwm_cur = (ctx->lidar_pwm_cur + 5u > 65u) ? 65u : (uint8_t)(ctx->lidar_pwm_cur + 5u);
+            if (htim16.Instance != NULL) {
+                __HAL_TIM_SET_COMPARE(&htim16, TIM_CHANNEL_1, ctx->lidar_pwm_cur);
+            }
+        }
         YDLIDAR_X2_Process(&ctx->lidar);
     }
 
-    /* 3. Inbound BLE & VCP command parsers */
-    if (ctx->ble_ok && BLE_HasCommand(&ctx->ble)) {
-        char cmd_str[BLE_CMD_MAX_LEN] = {0};
-        ble_command_type_t cmd_type = BLE_GetCommand(&ctx->ble, cmd_str, sizeof(cmd_str));
+    /* 3. Inbound BLE & VCP command parsers + HAL_BUSY RX auto-recovery */
+    if (ctx->ble_ok) {
+        if (ctx->ble.huart->RxState == HAL_UART_STATE_READY) {
+            (void)HAL_UART_Receive_IT(ctx->ble.huart, &ctx->ble.rx_byte, 1);
+        }
+        if (BLE_HasCommand(&ctx->ble)) {
+            char cmd_str[BLE_CMD_MAX_LEN] = {0};
+            ble_command_type_t cmd_type = BLE_GetCommand(&ctx->ble, cmd_str, sizeof(cmd_str));
 #if BSP_SPEED_TEST
-        bsp_speed_test_command(ctx, cmd_type, cmd_str);
+            bsp_speed_test_command(ctx, cmd_type, cmd_str);
 #endif
-        app_post_event((app_event_t){.type = EVT_BLE_CMD, .data = (int32_t)cmd_type});
+            app_post_event((app_event_t){.type = EVT_BLE_CMD, .data = (int32_t)cmd_type});
+        }
     }
 #if (BMO_DEBUG_ENABLE != 0)
-    if (ctx->vcp_cmd_ok && BLE_HasCommand(&ctx->vcp_cmd)) {
-        char cmd_str[BLE_CMD_MAX_LEN] = {0};
-        ble_command_type_t cmd_type = BLE_GetCommand(&ctx->vcp_cmd, cmd_str, sizeof(cmd_str));
-        printf("[VCP] Command: '%s'\r\n", cmd_str);
+    if (ctx->vcp_cmd_ok) {
+        if (ctx->vcp_cmd.huart->RxState == HAL_UART_STATE_READY) {
+            (void)HAL_UART_Receive_IT(ctx->vcp_cmd.huart, &ctx->vcp_cmd.rx_byte, 1);
+        }
+        if (BLE_HasCommand(&ctx->vcp_cmd)) {
+            char cmd_str[BLE_CMD_MAX_LEN] = {0};
+            ble_command_type_t cmd_type = BLE_GetCommand(&ctx->vcp_cmd, cmd_str, sizeof(cmd_str));
+            printf("[VCP] Command: '%s'\r\n", cmd_str);
 #if BSP_SPEED_TEST
-        bsp_speed_test_command(ctx, cmd_type, cmd_str);
+            bsp_speed_test_command(ctx, cmd_type, cmd_str);
 #endif
-        app_post_event((app_event_t){.type = EVT_BLE_CMD, .data = (int32_t)cmd_type});
+            app_post_event((app_event_t){.type = EVT_BLE_CMD, .data = (int32_t)cmd_type});
+        }
     }
 #endif
 
@@ -902,12 +944,16 @@ static void bsp_process(void) {
         bsp_lidar_cluster_scan(ctx);
     }
 
+    bool tof_updated = false;
+    bool color_updated = false;
+
     /* 5b. ToF Distance Sensors (100 ms)
      * - Center ToF (PB13 -> 0x32): Dedicated Can / Gripper sensor inside the jaw.
      * - Left ToF (PC2 -> 0x30) & Right ToF (PC3 -> 0x31): Downward-facing Cliff sensors.
      */
     if ((int32_t)(now - ctx->last_tof_ms) >= BSP_TOF_PERIOD_MS) {
         ctx->last_tof_ms = now;
+        tof_updated = true;
 
         if (ctx->tof_left_ok) {
             ctx->tof_left_mm = VL53L0X_ReadDistanceContinuous(&ctx->tof_left, NULL);
@@ -919,14 +965,8 @@ static void bsp_process(void) {
             ctx->tof_center_mm = VL53L0X_ReadDistanceContinuous(&ctx->tof_center, NULL);
         }
 
-        /* 1. Can / Gripper close-range detection (< BSP_TOF_GRIPPER_MM) */
-        uint16_t can_dist_mm = ctx->tof_center_ok ? ctx->tof_center_mm : ctx->tof_left_mm;
-        if ((ctx->tof_center_ok || ctx->tof_left_ok) && can_dist_mm > 0 && can_dist_mm < BSP_TOF_GRIPPER_MM) {
-            app_post_event((app_event_t){.type = EVT_TOF_OBJECT, .data = (int32_t)can_dist_mm});
-        }
-
 #if (BSP_TOF_CLIFF_ENABLE != 0)
-        /* 2. Cliff / Table edge safety brake (floor distance > BSP_TOF_CLIFF_MM) */
+        /* Cliff / Table edge safety brake (floor distance > BSP_TOF_CLIFF_MM) */
         if (ctx->tof_left_ok && ctx->tof_left_mm > BSP_TOF_CLIFF_MM && ctx->tof_left_mm < 60000) {
             bsp_motors_brake();
         }
@@ -936,10 +976,11 @@ static void bsp_process(void) {
 #endif
     }
 
-    /* 6. APDS-9960 Color sensor read (every 150 ms) */
-    if (ctx->color_ok && (int32_t)(now - ctx->last_color_ms) >= 150) {
+    /* 6. APDS-9960 Color & close-range Proximity sensor read (every 100 ms) */
+    if (ctx->color_ok && (int32_t)(now - ctx->last_color_ms) >= BSP_COLOR_PERIOD_MS) {
         ctx->last_color_ms = now;
         if (APDS9960_ReadData(&ctx->color, &ctx->color_data)) {
+            color_updated = true;
             bmo_can_color_t color = APDS9960_ClassifyColor(&ctx->color_data);
             ctx->detected_color = color;
 
@@ -952,26 +993,52 @@ static void bsp_process(void) {
         }
     }
 
-    /* 7. Battery & Charger monitoring (BQ27220 & BQ25896 every 1000 ms) */
+    /* 6b. Close-range Can-in-Gripper Fusion (strict AND: ToF_C < 60 mm AND APDS Prox >= 180) */
+    if (tof_updated || color_updated) {
+        bool tof_hit  = (ctx->tof_center_ok && ctx->tof_center_mm > 0 &&
+                         ctx->tof_center_mm < BSP_TOF_GRIPPER_MM);
+        bool apds_hit = (ctx->color_ok && ctx->color_data.proximity >= BSP_APDS_PROX_GRIPPER);
+        if (tof_hit && apds_hit) {
+            app_post_event((app_event_t){.type = EVT_TOF_OBJECT, .data = (int32_t)ctx->tof_center_mm});
+        }
+    }
+
+    /* 7. Battery & Charger monitoring (BQ25896 first so USB status is fresh for BQ27220 check) */
     if ((int32_t)(now - ctx->last_power_ms) >= BSP_POWER_PERIOD_MS) {
         ctx->last_power_ms = now;
 
+        if (ctx->charger_ok) {
+            bool prev_usb = bsp_power_is_usb_connected();
+            (void)BQ25896_Update(&ctx->charger);
+            bool cur_usb = bsp_power_is_usb_connected();
+            if (cur_usb != prev_usb) {
+                printf("[PWR] %s (PG:%u VBUS_STAT:%u VBUS:%u mV)\r\n",
+                       cur_usb ? "USB connected" : "USB unplugged -> Battery mode",
+                       (unsigned)ctx->charger.power_good,
+                       (unsigned)ctx->charger.vbus_status,
+                       (unsigned)ctx->charger.vbus_mv);
+            }
+            /* Auto re-arm 5V Boost if USB was unplugged after boot (OTG needs a clean 0->1 transition) */
+            if (ctx->boost_desired && !cur_usb && ctx->charger.vbus_status == BQ_VBUS_NONE) {
+                uint8_t flt = ctx->charger.fault_latched | ctx->charger.fault_current;
+                (void)BQ25896_SetBoostMode(&ctx->charger, false);
+                vTaskDelay(pdMS_TO_TICKS(5));
+                (void)BQ25896_SetBoostMode(&ctx->charger, true);
+                vTaskDelay(pdMS_TO_TICKS(40));
+                (void)BQ25896_Update(&ctx->charger);
+                printf("[BSP] 5V Boost re-arm (ST:%u VBUS:%umV VSYS:%umV FLT:0x%02X)\r\n",
+                       (unsigned)ctx->charger.vbus_status, (unsigned)ctx->charger.vbus_mv,
+                       (unsigned)ctx->charger.vsys_mv, (unsigned)flt);
+            }
+        }
         if (ctx->fuel_gauge_ok) {
             (void)BQ27220_Update(&ctx->fuel_gauge);
-            if (ctx->fuel_gauge.terminate_discharge || ctx->fuel_gauge.sys_down) {
+            if (!bsp_power_is_usb_connected() &&
+                (ctx->fuel_gauge.terminate_discharge || ctx->fuel_gauge.sys_down)) {
                 app_post_event((app_event_t){
                     .type = EVT_BATTERY_LOW,
                     .data = (int32_t)ctx->fuel_gauge.voltage_mv
                 });
-            }
-        }
-        if (ctx->charger_ok) {
-            (void)BQ25896_Update(&ctx->charger);
-            /* Auto re-arm 5V Boost if USB was unplugged after boot (OTG needs a 0->1 transition) */
-            if (ctx->boost_desired && ctx->charger.vbus_status == BQ_VBUS_NONE) {
-                (void)BQ25896_SetBoostMode(&ctx->charger, false);
-                (void)BQ25896_SetBoostMode(&ctx->charger, true);
-                printf("[BSP] USB absent & 5V Boost OFF -> Auto re-arming 5V Boost (OTG)\r\n");
             }
         }
     }
@@ -1011,27 +1078,147 @@ uint32_t bsp_get_tick_ms(void) {
     return HAL_GetTick();
 }
 
-void bsp_status_led_set(bool on) {
-    HAL_GPIO_WritePin(LED_STATUS_GPIO_Port, LED_STATUS_Pin, on ? GPIO_PIN_SET : GPIO_PIN_RESET);
-}
+static void bsp_neopixel_render_frame(bsp_ctx_t *ctx, uint32_t now_ms) {
+#if (BSP_NEOPIXEL_ENABLE != 0)
+    if (!ctx->neopixel_ok || np_led_is_busy()) {
+        return;
+    }
 
-void bsp_status_led_toggle(void) {
-    HAL_GPIO_TogglePin(LED_STATUS_GPIO_Port, LED_STATUS_Pin);
+    uint32_t t = now_ms - ctx->np_anim_start_ms;
+    uint32_t bright = (uint32_t)BSP_NEOPIXEL_BRIGHTNESS_PCT;
+    if (bright > 100u) bright = 100u;
+
+    for (uint8_t i = 0; i < NUM_PIXELS; i++) {
+        uint8_t br = ctx->np_base_r;
+        uint8_t bg = ctx->np_base_g;
+        uint8_t bb = ctx->np_base_b;
+        uint32_t fac = 0u;
+
+        switch (ctx->np_anim) {
+        case BSP_NP_BOOT_RAINBOW:
+        case BSP_NP_VICTORY_RAINBOW: {
+            uint32_t div = (ctx->np_anim == BSP_NP_VICTORY_RAINBOW) ? 3u : 5u;
+            uint8_t rr, rg, rb;
+            hsv_to_rgb((int)((i * 30u + t / div) % 360u), 255, (int)((255u * bright) / 100u), &rr, &rg, &rb);
+            np_led_set_RGB(i, rr, rg, rb);
+            continue;
+        }
+        case BSP_NP_IDLE_BREATHE:
+        case BSP_NP_RELEASE_BREATHE: {
+            uint32_t cyc = t % 2400u;
+            uint32_t tri = (cyc < 1200u) ? cyc : (2400u - cyc);
+            fac = 38u + (tri * 217u) / 1200u;
+            break;
+        }
+        case BSP_NP_IDLE_TART:
+            if (((t / 100u) % 2u) == 0u) {
+                br = 255u; bg = 65u; bb = 0u;
+                fac = 255u;
+            } else {
+                br = 255u; bg = 0u; bb = 0u;
+                fac = 45u;
+            }
+            break;
+        case BSP_NP_MAP_RADAR:
+        case BSP_NP_SEARCH_COMET: {
+            uint32_t step_ms = (ctx->np_anim == BSP_NP_MAP_RADAR) ? 100u : 80u;
+            uint8_t head = (uint8_t)((t / step_ms) % NUM_PIXELS);
+            uint8_t trail = (ctx->np_anim == BSP_NP_MAP_RADAR) ? 4u : 5u;
+            uint8_t dist = (uint8_t)((head - i + NUM_PIXELS) % NUM_PIXELS);
+            fac = (dist == 0u) ? 255u : ((dist < trail) ? ((uint32_t)(trail - dist) * 200u) / trail : 10u);
+            break;
+        }
+        case BSP_NP_APPROACH_ARC: {
+            uint32_t cyc = t % 700u;
+            uint32_t tri = (cyc < 350u) ? cyc : (700u - cyc);
+            uint32_t pulse = 150u + (tri * 105u) / 350u;
+            if (i == 0u || i == 1u || i == 11u)      fac = pulse;
+            else if (i == 2u || i == 10u)            fac = pulse / 3u;
+            else                                     fac = 0u;
+            break;
+        }
+        case BSP_NP_GRAB_CHASE:
+            fac = (((t / 125u) % 2u) == 0u) ? 255u : 50u;
+            break;
+        case BSP_NP_DELIVER_COMET: {
+            uint8_t h1 = (uint8_t)((t / 100u) % NUM_PIXELS);
+            uint8_t h2 = (uint8_t)((h1 + 6u) % NUM_PIXELS);
+            uint8_t d1 = (uint8_t)((h1 - i + NUM_PIXELS) % NUM_PIXELS);
+            uint8_t d2 = (uint8_t)((h2 - i + NUM_PIXELS) % NUM_PIXELS);
+            uint8_t d  = (d1 < d2) ? d1 : d2;
+            fac = (d < 4u) ? ((uint32_t)(4u - d) * 63u) : 0u;
+            break;
+        }
+        case BSP_NP_AVOID_BLINK:
+            fac = ((i % 2u) == ((t / 250u) % 2u)) ? 255u : 20u;
+            break;
+        case BSP_NP_CHARGING_GAUGE: {
+            uint8_t lit = (uint8_t)((t / 250u) % NUM_PIXELS) + 1u;
+            fac = (i < lit) ? 220u : 15u;
+            break;
+        }
+        case BSP_NP_POWER_OFF_FADE:
+            fac = (t >= 950u) ? 0u : ((950u - t) * 255u) / 950u;
+            break;
+        case BSP_NP_ERROR_SOS: {
+            uint8_t ph = (uint8_t)((t / 85u) % 4u);
+            fac = (ph == 0u || ph == 2u) ? 255u : 0u;
+            break;
+        }
+        default:
+            fac = 0u;
+            break;
+        }
+
+        uint8_t r = (uint8_t)(((uint32_t)br * fac * bright) / 25500u);
+        uint8_t g = (uint8_t)(((uint32_t)bg * fac * bright) / 25500u);
+        uint8_t b = (uint8_t)(((uint32_t)bb * fac * bright) / 25500u);
+        np_led_set_RGB(i, r, g, b);
+    }
+    np_led_render();
+#else
+    (void)ctx;
+    (void)now_ms;
+#endif
 }
 
 void bsp_neopixel_set_rgb(uint8_t r, uint8_t g, uint8_t b) {
+    bsp_ctx_t *ctx = &bsp_ctx;
+    ctx->np_anim = BSP_NP_SOLID;
+#if (BSP_NEOPIXEL_ENABLE != 0)
     np_led_set_all_RGB(r, g, b);
     np_led_render();
+#else
+    (void)r;
+    (void)g;
+    (void)b;
+    np_led_clear();
+#endif
 }
 
-void bsp_neopixel_set_hsv(int hue, int sat, int val) {
-    uint8_t r, g, b;
-    hsv_to_rgb(hue, sat, val, &r, &g, &b);
-    np_led_set_all_RGB(r, g, b);
-    np_led_render();
+void bsp_neopixel_set_anim(bsp_neopixel_anim_t anim, uint8_t r, uint8_t g, uint8_t b) {
+    bsp_ctx_t *ctx = &bsp_ctx;
+    ctx->np_anim = anim;
+    ctx->np_base_r = r;
+    ctx->np_base_g = g;
+    ctx->np_base_b = b;
+    ctx->np_anim_start_ms = HAL_GetTick();
+    ctx->last_np_ms = ctx->np_anim_start_ms;
+#if (BSP_NEOPIXEL_ENABLE != 0)
+    if (anim == BSP_NP_OFF) {
+        np_led_clear();
+    } else if (anim == BSP_NP_SOLID) {
+        bsp_neopixel_set_rgb(r, g, b);
+    } else {
+        bsp_neopixel_render_frame(ctx, ctx->np_anim_start_ms);
+    }
+#else
+    np_led_clear();
+#endif
 }
 
 void bsp_neopixel_clear(void) {
+    bsp_ctx.np_anim = BSP_NP_OFF;
     np_led_clear();
 }
 
@@ -1084,58 +1271,6 @@ void bsp_leds_process(void) {
         state = 0;
         break;
     }
-}
-
-void bsp_oled_clear(void) {
-    bsp_ctx_t *ctx = &bsp_ctx;
-    if (!ctx->display_present) {
-        return;
-    }
-    ssd1306_Fill(Black);
-}
-
-void bsp_oled_fill_rect(int x, int y, int w, int h, bool on) {
-    bsp_ctx_t *ctx = &bsp_ctx;
-    if (!ctx->display_present || w <= 0 || h <= 0) {
-        return;
-    }
-
-    int x1 = x < 0 ? 0 : x;
-    int y1 = y < 0 ? 0 : y;
-    int x2 = x + w - 1;
-    int y2 = y + h - 1;
-    if (x2 >= BSP_OLED_WIDTH) {
-        x2 = BSP_OLED_WIDTH - 1;
-    }
-    if (y2 >= BSP_OLED_HEIGHT) {
-        y2 = BSP_OLED_HEIGHT - 1;
-    }
-    if (x1 > x2 || y1 > y2) {
-        return;
-    }
-
-    ssd1306_FillRectangle((uint8_t)x1, (uint8_t)y1, (uint8_t)x2, (uint8_t)y2, on ? White : Black);
-}
-
-void bsp_oled_draw_string(int x, int y, const char *str, bool on) {
-    bsp_ctx_t *ctx = &bsp_ctx;
-    if (!ctx->display_present) {
-        return;
-    }
-    if (x < 0 || y < 0 || x >= BSP_OLED_WIDTH || y >= BSP_OLED_HEIGHT) {
-        return;
-    }
-
-    char buf[32];
-    size_t n = strlen(str);
-    if (n >= sizeof(buf)) {
-        n = sizeof(buf) - 1;
-    }
-    memcpy(buf, str, n);
-    buf[n] = '\0';
-
-    ssd1306_SetCursor((uint8_t)x, (uint8_t)y);
-    ssd1306_WriteString(buf, *OLED_FONT, on ? White : Black);
 }
 
 /* Ne fait plus le transfert : demande un rafraichissement a la tache
@@ -1236,10 +1371,11 @@ void bsp_motors_set_sleep(bool sleep) {
 void bsp_lidar_set_motor(bool enable) {
     bsp_ctx_t *ctx = &bsp_ctx;
     ctx->lidar_motor_on = enable;
-    if (htim16.Instance != NULL) {
-        __HAL_TIM_SET_COMPARE(&htim16, TIM_CHANNEL_1, enable ? 65 : 0);
-    }
     if (!enable) {
+        ctx->lidar_pwm_cur = 0;
+        if (htim16.Instance != NULL) {
+            __HAL_TIM_SET_COMPARE(&htim16, TIM_CHANNEL_1, 0);
+        }
         ctx->lidar_target_found = false;
         ctx->lidar_target_dist_mm = 0;
         ctx->lidar_target_width_mm = 0;
@@ -1269,7 +1405,7 @@ void bsp_gripper_set_angle(uint16_t angle_deg) {
 
 void bsp_buzzer_play(uint8_t sound_id) {
     bsp_ctx_t *ctx = &bsp_ctx;
-    if (ctx->buzzer_ok && sound_id <= (uint8_t)BMO_SOUND_MATCH_START) {
+    if (ctx->buzzer_ok && ctx->buzzer_enabled && sound_id < (uint8_t)BMO_SOUND_COUNT) {
         BUZZER_PlaySound(&ctx->buzzer, (bmo_sound_t)sound_id);
     }
 }
@@ -1279,6 +1415,18 @@ void bsp_buzzer_stop(void) {
     if (ctx->buzzer_ok) {
         BUZZER_Stop(&ctx->buzzer);
     }
+}
+
+void bsp_buzzer_set_enabled(bool enable) {
+    bsp_ctx_t *ctx = &bsp_ctx;
+    ctx->buzzer_enabled = enable;
+    if (!enable && ctx->buzzer_ok) {
+        BUZZER_Stop(&ctx->buzzer);
+    }
+}
+
+bool bsp_buzzer_is_enabled(void) {
+    return bsp_ctx.buzzer_enabled;
 }
 
 void bsp_get_tof_distances(uint16_t *left_mm, uint16_t *right_mm) {
@@ -1293,7 +1441,7 @@ void bsp_get_tof_distances(uint16_t *left_mm, uint16_t *right_mm) {
 
 uint16_t bsp_get_tof_center_mm(void) {
     bsp_ctx_t *ctx = &bsp_ctx;
-    return ctx->tof_center_ok ? ctx->tof_center_mm : ctx->tof_left_mm;
+    return ctx->tof_center_ok ? ctx->tof_center_mm : 65535u;
 }
 
 bool bsp_get_lidar_target(uint16_t *dist_mm, int16_t *angle_deg) {
@@ -1319,11 +1467,6 @@ const uint16_t* bsp_get_lidar_distances(float *scan_hz) {
     return ctx->lidar.distances;
 }
 
-uint8_t bsp_get_detected_color(void) {
-    bsp_ctx_t *ctx = &bsp_ctx;
-    return (uint8_t)ctx->detected_color;
-}
-
 const char* bsp_get_color_name(void) {
     bsp_ctx_t *ctx = &bsp_ctx;
     return APDS9960_ColorToString(ctx->detected_color);
@@ -1336,11 +1479,6 @@ void bsp_get_color_raw(uint16_t *r, uint16_t *g, uint16_t *b, uint16_t *c, uint8
     if (b != NULL) *b = ctx->color_data.blue;
     if (c != NULL) *c = ctx->color_data.clear;
     if (prox != NULL) *prox = ctx->color_data.proximity;
-}
-
-float bsp_get_imu_yaw(void) {
-    bsp_ctx_t *ctx = &bsp_ctx;
-    return ctx->imu_ok ? ctx->imu.yaw : 0.0f;
 }
 
 uint16_t bsp_get_battery_mv(void) {
@@ -1372,9 +1510,23 @@ bool bsp_power_is_usb_connected(void) {
     if (!ctx->charger_ok) {
         return false;
     }
-    return (ctx->charger.vbus_status == BQ_VBUS_USB_SDP) ||
-           (ctx->charger.vbus_status == BQ_VBUS_ADAPTER) ||
-           (ctx->charger.vbus_status != BQ_VBUS_OTG && ctx->charger.vbus_mv >= 3800);
+    /* PG_STAT (REG0B bit 2) is hardware-asserted ONLY when a valid external USB/adapter
+     * is present (always 0 in battery-only or 5V OTG boost mode, immune to stale VBUS ADC). */
+    return ctx->charger.power_good && (ctx->charger.vbus_status != BQ_VBUS_OTG);
+}
+
+bool bsp_power_has_battery(void) {
+    bsp_ctx_t *ctx = &bsp_ctx;
+    if (ctx->fuel_gauge_ok) {
+        return (ctx->fuel_gauge.voltage_mv >= 2500u);
+    }
+    if (ctx->charger_ok) {
+        return (!bsp_power_is_usb_connected()) ||
+               (ctx->charger.charge_status == BQ_CHRG_PRECHARGE) ||
+               (ctx->charger.charge_status == BQ_CHRG_FAST_CHARGE) ||
+               (ctx->charger.charge_status == BQ_CHRG_DONE);
+    }
+    return false;
 }
 
 uint8_t bsp_power_get_charge_status(void) {
@@ -1385,6 +1537,14 @@ uint8_t bsp_power_get_charge_status(void) {
 uint16_t bsp_power_get_charge_ma(void) {
     bsp_ctx_t *ctx = &bsp_ctx;
     return ctx->charger_ok ? ctx->charger.ichg_ma : 0;
+}
+
+void bsp_power_get_debug(uint8_t *vbus_stat, uint16_t *vbus_mv, uint16_t *vsys_mv, uint8_t *fault) {
+    bsp_ctx_t *ctx = &bsp_ctx;
+    if (vbus_stat != NULL) *vbus_stat = ctx->charger_ok ? (uint8_t)ctx->charger.vbus_status : 0u;
+    if (vbus_mv   != NULL) *vbus_mv   = ctx->charger_ok ? ctx->charger.vbus_mv : 0u;
+    if (vsys_mv   != NULL) *vsys_mv   = ctx->charger_ok ? ctx->charger.vsys_mv : 0u;
+    if (fault     != NULL) *fault     = ctx->charger_ok ? (uint8_t)(ctx->charger.fault_latched | ctx->charger.fault_current) : 0u;
 }
 
 void bsp_power_enter_ship_mode(void) {
@@ -1403,21 +1563,76 @@ void bsp_ble_send(const char *msg) {
     }
 }
 
-void bsp_pose_reset_and_calibrate(void) {
-    bsp_ctx_t *ctx = &bsp_ctx;
-    lidar_scan_res_t res = {0};
-    bool running = (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING);
+/* Direct cardinal-sector wall detector (+/-10 deg around 0, 90, 180, 270 deg).
+ * Works even inside a fully closed box where all 4 walls touch at 90-deg corners! */
+static uint16_t bsp_measure_cardinal_wall(const uint16_t *dists, uint16_t center_deg, uint16_t max_dist_mm) {
+    uint16_t samples[21];
+    uint8_t n = 0;
 
-    if (running && ctx->lidar_ok) {
-        bsp_lidar_scan_clusters(ctx, &res);
+    for (int d_ang = -10; d_ang <= 10; d_ang++) {
+        uint16_t idx = (uint16_t)((center_deg + 360 + d_ang) % 360);
+        uint16_t raw = dists[idx];
+        if (raw >= BSP_LIDAR_MIN_DIST_MM && raw <= max_dist_mm) {
+            float proj = (float)raw * cosf((float)d_ang * 0.01745329f);
+            if (proj >= (float)BSP_WALL_MIN_DIST_MM && proj <= (float)max_dist_mm) {
+                samples[n++] = (uint16_t)(proj + 0.5f);
+            }
+        }
     }
 
-    bool y_walls = (res.wall_left_mm >= 150 && res.wall_left_mm <= 1500 &&
-                    res.wall_right_mm >= 150 && res.wall_right_mm <= 1500 &&
-                    (res.wall_left_mm + res.wall_right_mm) >= 500);
-    bool x_walls = (res.wall_front_mm >= 150 && res.wall_front_mm <= 2000 &&
-                    res.wall_back_mm >= 150 && res.wall_back_mm <= 2000 &&
-                    (res.wall_front_mm + res.wall_back_mm) >= 600);
+    if (n < 8u) {
+        return 0u; /* Too few rays -> open space */
+    }
+
+    for (uint8_t i = 1u; i < n; i++) {
+        uint16_t key = samples[i];
+        int j = (int)i - 1;
+        while (j >= 0 && samples[j] > key) {
+            samples[j + 1] = samples[j];
+            j--;
+        }
+        samples[j + 1] = key;
+    }
+
+    /* 60th percentile resists a small can sitting in front of the wall */
+    uint16_t ref = samples[(uint8_t)((n * 3u) / 5u)];
+    uint16_t tol = (uint16_t)(ref / 12u + 35u);
+    uint32_t sum = 0;
+    uint8_t inliers = 0;
+    for (uint8_t i = 0u; i < n; i++) {
+        uint16_t diff = (samples[i] > ref) ? (samples[i] - ref) : (ref - samples[i]);
+        if (diff <= tol) {
+            sum += samples[i];
+            inliers++;
+        }
+    }
+
+    if (inliers < 8u) {
+        return 0u; /* Not a flat continuous wall */
+    }
+    return (uint16_t)(sum / inliers);
+}
+
+void bsp_pose_reset_and_calibrate(void) {
+    bsp_ctx_t *ctx = &bsp_ctx;
+    bool running = (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING);
+    uint16_t wall_l = 0, wall_r = 0, wall_f = 0, wall_b = 0;
+
+#if (BSP_WALL_AUTO_ENABLE != 0)
+    if (running && ctx->lidar_ok) {
+        wall_l = bsp_measure_cardinal_wall(ctx->lidar.distances, 270u, BSP_WALL_MAX_Y_SPAN_MM);
+        wall_r = bsp_measure_cardinal_wall(ctx->lidar.distances,  90u, BSP_WALL_MAX_Y_SPAN_MM);
+        wall_f = bsp_measure_cardinal_wall(ctx->lidar.distances,   0u, BSP_WALL_MAX_X_SPAN_MM);
+        wall_b = bsp_measure_cardinal_wall(ctx->lidar.distances, 180u, BSP_WALL_MAX_X_SPAN_MM);
+    }
+#endif
+
+    uint32_t span_y = (uint32_t)wall_l + (uint32_t)wall_r;
+    uint32_t span_x = (uint32_t)wall_f + (uint32_t)wall_b;
+    bool y_walls = (wall_l >= BSP_WALL_MIN_DIST_MM && wall_r >= BSP_WALL_MIN_DIST_MM &&
+                    span_y >= BSP_WALL_MIN_SPAN_MM && span_y <= BSP_WALL_MAX_Y_SPAN_MM);
+    bool x_walls = (wall_f >= BSP_WALL_MIN_DIST_MM && wall_b >= BSP_WALL_MIN_DIST_MM &&
+                    span_x >= BSP_WALL_MIN_SPAN_MM && span_x <= BSP_WALL_MAX_X_SPAN_MM);
 
     if (running) {
         taskENTER_CRITICAL();
@@ -1427,51 +1642,89 @@ void bsp_pose_reset_and_calibrate(void) {
         Encoder_Reset(&ctx->enc_left);
         Encoder_Reset(&ctx->enc_right);
     }
-    ctx->prev_enc_left_mm  = 0.0f;
-    ctx->prev_enc_right_mm = 0.0f;
-    ctx->prev_imu_yaw_deg  = ctx->imu_ok ? -ctx->imu.yaw : 0.0f;
-    ctx->pose_heading_deg  = 0.0f;
-    ctx->pose_x_mm         = 0.0f;
-    ctx->pose_y_mm         = 0.0f;
+    ctx->prev_enc_left_mm        = 0.0f;
+    ctx->prev_enc_right_mm       = 0.0f;
+    ctx->prev_imu_yaw_deg        = ctx->imu_ok ? -ctx->imu.yaw : 0.0f;
+    ctx->pose_heading_deg        = 0.0f;
+    ctx->pose_x_mm               = 0.0f;
+    ctx->pose_y_mm               = 0.0f;
 
-    ctx->table_x_min_mm    = -0.5f * (float)BSP_TABLE_LENGTH_MM;
-    ctx->table_x_max_mm    =  0.5f * (float)BSP_TABLE_LENGTH_MM;
-    ctx->table_y_min_mm    = -0.5f * (float)BSP_TABLE_WIDTH_MM;
-    ctx->table_y_max_mm    =  0.5f * (float)BSP_TABLE_WIDTH_MM;
-    ctx->zone_red_x_mm     = (float)BSP_ZONE_RED_X_MM;
-    ctx->zone_red_y_mm     = (float)BSP_ZONE_RED_Y_MM;
-    ctx->zone_green_x_mm   = (float)BSP_ZONE_GREEN_X_MM;
-    ctx->zone_green_y_mm   = (float)BSP_ZONE_GREEN_Y_MM;
-    ctx->ignored_can_count = 0;
+    ctx->table_x_min_mm          = -0.5f * (float)BSP_TABLE_LENGTH_MM;
+    ctx->table_x_max_mm          =  0.5f * (float)BSP_TABLE_LENGTH_MM;
+    ctx->table_y_min_mm          = -0.5f * (float)BSP_TABLE_WIDTH_MM;
+    ctx->table_y_max_mm          =  0.5f * (float)BSP_TABLE_WIDTH_MM;
+    ctx->zone_red_x_mm           = (float)BSP_ZONE_RED_X_MM;
+    ctx->zone_red_y_mm           = (float)BSP_ZONE_RED_Y_MM;
+    ctx->zone_green_x_mm         = (float)BSP_ZONE_GREEN_X_MM;
+    ctx->zone_green_y_mm         = (float)BSP_ZONE_GREEN_Y_MM;
+    ctx->dynamic_zone_radius_mm  = (float)BSP_ZONE_RADIUS_MM;
+    ctx->dynamic_table_margin_mm = (float)BSP_TABLE_MARGIN_MM;
+    ctx->ignored_can_count       = 0;
+    ctx->walls_calibrated        = (x_walls || y_walls);
 
     if (y_walls) {
-        float half_w = 0.5f * ((float)res.wall_left_mm + (float)res.wall_right_mm);
-        ctx->pose_y_mm       = (float)res.wall_left_mm - half_w;
-        ctx->table_y_min_mm  = -half_w;
-        ctx->table_y_max_mm  =  half_w;
-        ctx->zone_red_y_mm   = -half_w + 120.0f;
-        ctx->zone_green_y_mm =  half_w - 120.0f;
+        float full_w = (float)span_y;
+        float half_w = 0.5f * full_w;
+        float z_off  = 0.14f * full_w;
+        if (z_off < 65.0f)  z_off = 65.0f;
+        if (z_off > 150.0f) z_off = 150.0f;
+        float z_rad  = 0.18f * full_w;
+        if (z_rad < 75.0f)  z_rad = 75.0f;
+        if (z_rad > 200.0f) z_rad = 200.0f;
+
+        ctx->pose_y_mm               = (float)wall_l - half_w;
+        ctx->table_y_min_mm          = -half_w;
+        ctx->table_y_max_mm          =  half_w;
+        ctx->zone_red_y_mm           = -half_w + z_off;
+        ctx->zone_green_y_mm         =  half_w - z_off;
+        ctx->dynamic_zone_radius_mm  =  z_rad;
+        ctx->dynamic_table_margin_mm =  35.0f;
     }
 
     if (x_walls) {
-        float half_l = 0.5f * ((float)res.wall_front_mm + (float)res.wall_back_mm);
-        ctx->pose_x_mm       = (float)res.wall_back_mm - half_l;
-        ctx->table_x_min_mm  = -half_l;
-        ctx->table_x_max_mm  =  half_l;
+        float half_l = 0.5f * (float)span_x;
+        ctx->pose_x_mm               = (float)wall_b - half_l;
+        ctx->table_x_min_mm          = -half_l;
+        ctx->table_x_max_mm          =  half_l;
+        ctx->dynamic_table_margin_mm =  35.0f;
     }
 
-    float px = ctx->pose_x_mm;
-    float py = ctx->pose_y_mm;
+    float px   = ctx->pose_x_mm;
+    float py   = ctx->pose_y_mm;
+    float ry_z = ctx->zone_red_y_mm;
+    float gy_z = ctx->zone_green_y_mm;
+    uint16_t lx = (uint16_t)(ctx->table_x_max_mm - ctx->table_x_min_mm + 0.5f);
+    uint16_t wy = (uint16_t)(ctx->table_y_max_mm - ctx->table_y_min_mm + 0.5f);
 
     if (running) {
         taskEXIT_CRITICAL();
+        char msg[144];
         if (x_walls || y_walls) {
-            printf("[POSE] Walls detected by LiDAR (L:%u R:%u F:%u B:%u) -> Auto-localized at (%.0f, %.0f) mm\r\n",
-                   res.wall_left_mm, res.wall_right_mm, res.wall_front_mm, res.wall_back_mm,
-                   px, py);
+            snprintf(msg, sizeof(msg),
+                     "[POSE] WALLS OK %ux%u mm (L:%u R:%u F:%u B:%u) -> Pose (%ld, %ld) | Zones Y: R=%ld G=%ld\r\n",
+                     lx, wy, wall_l, wall_r, wall_f, wall_b,
+                     (long)lroundf(px), (long)lroundf(py), (long)lroundf(ry_z), (long)lroundf(gy_z));
         } else {
-            printf("[POSE] No walls seen -> Using default origin (0, 0) mm\r\n");
+            snprintf(msg, sizeof(msg),
+                     "[POSE] FREE MODE -> Default %ux%u mm, Pose (0, 0) | Zones Y: R=%ld G=%ld mm\r\n",
+                     lx, wy, (long)lroundf(ry_z), (long)lroundf(gy_z));
         }
+        printf("%s", msg);
+        bsp_ble_send(msg);
+    }
+}
+
+bool bsp_pose_is_wall_calibrated(void) {
+    return bsp_ctx.walls_calibrated;
+}
+
+void bsp_get_arena_size_mm(uint16_t *length_x_mm, uint16_t *width_y_mm) {
+    bsp_ctx_t *ctx = &bsp_ctx;
+    if (length_x_mm != NULL) {
+        *length_x_mm = (uint16_t)(ctx->table_x_max_mm - ctx->table_x_min_mm + 0.5f);
+    }
+    if (width_y_mm != NULL) {
+        *width_y_mm = (uint16_t)(ctx->table_y_max_mm - ctx->table_y_min_mm + 0.5f);
     }
 }
 
@@ -1536,12 +1789,8 @@ void bsp_ignore_can_in_front(void) {
         taskEXIT_CRITICAL();
     }
 
-    printf("[POSE] Ignored can saved at (%.0f, %.0f) mm (total ignored: %u)\r\n",
-           can_x, can_y, total);
-}
-
-uint8_t bsp_get_ignored_can_count(void) {
-    return bsp_ctx.ignored_can_count;
+    printf("[POSE] Ignored can saved at (%ld, %ld) mm (total ignored: %u)\r\n",
+           (long)lroundf(can_x), (long)lroundf(can_y), total);
 }
 
 float bsp_get_encoders_avg_dist_mm(void) {
@@ -1637,8 +1886,8 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
             DRV8833_Brake(&bsp_ctx.motor_left);
             DRV8833_Brake(&bsp_ctx.motor_right);
             break;
-        case CHARGER_INT_Pin:
-            // Charger status/fault change
+        case INT_TOF_C_Pin:
+            // Center ToF measurement ready
             break;
         case COLOR_INT_Pin:
             // Can optical proximity detection

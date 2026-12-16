@@ -14,48 +14,25 @@
 
 /* Musical Note Frequencies (Hz) */
 #define NOTE_SILENCE 0
-#define NOTE_C3      131
-#define NOTE_D3      147
-#define NOTE_E3      165
-#define NOTE_F3      175
-#define NOTE_G3      196
-#define NOTE_A3      220
-#define NOTE_B3      247
-#define NOTE_C4      262
-#define NOTE_D4      294
-#define NOTE_E4      330
-#define NOTE_F4      349
-#define NOTE_G4      392
-#define NOTE_A4      440
-#define NOTE_B4      494
-#define NOTE_C5      523
-#define NOTE_D5      587
-#define NOTE_E5      659
-#define NOTE_F5      698
-#define NOTE_G5      784
-#define NOTE_A5      880
-#define NOTE_B5      988
-#define NOTE_C6      1047
-#define NOTE_D6      1175
-#define NOTE_E6      1319
-#define NOTE_F6      1397
-#define NOTE_G6      1568
-#define NOTE_A6      1760
-#define NOTE_B6      1976
-#define NOTE_C7      2093
 
 /**
   * @brief Predefined BMO robot sound effects
   */
 typedef enum {
     BMO_SOUND_NONE = 0,
-    BMO_SOUND_BOOT,          /* Ascending power-on arpeggio (C5-E5-G5-C6) */
-    BMO_SOUND_CAN_FOUND,     /* Positive detection double-beep (G5-C6) */
-    BMO_SOUND_GRIP_SUCCESS,  /* Victory mini-fanfare (C5-G5-C6-E6) */
-    BMO_SOUND_CAN_DROPPED,   /* Mission complete chime (C6-G5) */
-    BMO_SOUND_ERROR,         /* Descending error buzz (F3-D3) */
+    BMO_SOUND_BOOT,          /* Power-on Mario Coin + Mission Impossible (8.7 s) */
+    BMO_SOUND_CAN_FOUND,     /* Super Mario Coin (0.58 s) */
+    BMO_SOUND_GRIP_SUCCESS,  /* Super Mario Power-Up (1.05 s) */
+    BMO_SOUND_CAN_DROPPED,   /* Super Mario 1-Up (0.91 s) */
+    BMO_SOUND_ERROR,         /* Urgency Siren sweep (1.50 s) */
     BMO_SOUND_BEEP_SHORT,    /* Crisp UI click (2500 Hz, 50 ms) */
-    BMO_SOUND_MATCH_START    /* Long referee whistle (3000 Hz, 400 ms) */
+    BMO_SOUND_MATCH_START,   /* Star Wars Imperial March Intro (3.20 s) */
+    BMO_SOUND_IDLE_TART,     /* Idle 20s Pie Throw whistle + splat (1.55 s) */
+    BMO_SOUND_AVOID,         /* Pink Panther sneaky excerpt (3.60 s) */
+    BMO_SOUND_VICTORY,       /* Doom E1M1 piezo-transposed excerpt (4.14 s) */
+    BMO_SOUND_MAP_VIEW,      /* Harry Potter Hedwig's Theme excerpt (4.33 s) */
+    BMO_SOUND_UI_PWR,        /* Light double-beep alarm for PWR/Ship (0.86 s) */
+    BMO_SOUND_COUNT
 } bmo_sound_t;
 
 /**
@@ -81,6 +58,7 @@ typedef struct {
     uint16_t current_note_idx;
     uint32_t note_start_tick;
     uint32_t note_duration_ms;
+    bool note_in_gap;
 } buzzer_t;
 
 /**
