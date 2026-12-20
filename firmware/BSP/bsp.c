@@ -1563,6 +1563,7 @@ void bsp_ble_send(const char *msg) {
     }
 }
 
+#if (BSP_WALL_AUTO_ENABLE != 0)
 /* Direct cardinal-sector wall detector (+/-10 deg around 0, 90, 180, 270 deg).
  * Works even inside a fully closed box where all 4 walls touch at 90-deg corners! */
 static uint16_t bsp_measure_cardinal_wall(const uint16_t *dists, uint16_t center_deg, uint16_t max_dist_mm) {
@@ -1612,6 +1613,7 @@ static uint16_t bsp_measure_cardinal_wall(const uint16_t *dists, uint16_t center
     }
     return (uint16_t)(sum / inliers);
 }
+#endif /* BSP_WALL_AUTO_ENABLE */
 
 void bsp_pose_reset_and_calibrate(void) {
     bsp_ctx_t *ctx = &bsp_ctx;
@@ -1803,23 +1805,23 @@ float bsp_get_encoders_avg_dist_mm(void) {
 
 void bsp_drive_heading(int16_t forward_mm_s, float heading_error_deg) {
     if (forward_mm_s == 0) {
-        if (fabsf(heading_error_deg) <= 4.0f) {
+        if (fabsf(heading_error_deg) <= 2.5f) {
             bsp_motors_brake();
             return;
         }
         float turn_mm_s = heading_error_deg * 2.5f;
         if (turn_mm_s > 0.0f) {
-            if (turn_mm_s < 55.0f)       turn_mm_s = 55.0f;
-            else if (turn_mm_s > 120.0f) turn_mm_s = 120.0f;
+            if (turn_mm_s < 45.0f)       turn_mm_s = 45.0f;
+            else if (turn_mm_s > 110.0f) turn_mm_s = 110.0f;
         } else {
-            if (turn_mm_s > -55.0f)       turn_mm_s = -55.0f;
-            else if (turn_mm_s < -120.0f) turn_mm_s = -120.0f;
+            if (turn_mm_s > -45.0f)       turn_mm_s = -45.0f;
+            else if (turn_mm_s < -110.0f) turn_mm_s = -110.0f;
         }
         bsp_motors_set_target_speed(turn_mm_s, -turn_mm_s);
         return;
     }
 
-    float turn_mm_s = heading_error_deg * 2.0f;
+    float turn_mm_s = heading_error_deg * 3.2f;
     if (turn_mm_s > 100.0f) {
         turn_mm_s = 100.0f;
     } else if (turn_mm_s < -100.0f) {

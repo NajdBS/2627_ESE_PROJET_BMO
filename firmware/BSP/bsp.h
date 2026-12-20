@@ -19,12 +19,12 @@
 #define BSP_LIDAR_SCAN_HALF_DEG     180     /* 180 = full 360-deg scan around robot */
 #define BSP_LIDAR_ANGLE_OFFSET_DEG  0       /* Chassis mounting angle offset so 0 deg = robot front */
 #define BSP_LIDAR_MIN_DIST_MM       100     /* Min LiDAR range in mm (filters cover glare < 10 cm) */
-/* Arena preset: 1 = Zone de test +/-50 cm (100 x 100 cm), 0 = Grande table de classe 400 x 200 cm (4 x 2 m) */
+/* Arena preset: 1 = Zone de test X +/-35 cm / Y +/-55 cm (70 x 110 cm), 0 = Grande table de classe 400 x 200 cm (4 x 2 m) */
 #define BSP_ARENA_TEST_BOX          1
 
 #if (BSP_ARENA_TEST_BOX != 0)
 #define BSP_LIDAR_MAX_DIST_MM       1600    /* Max can lock range (auto-clipped to actual arena bounds!) */
-#define BSP_LIDAR_MAP_ZOOM_MM       500     /* 2D OLED map vertical radius in mm (+/-50 cm) */
+#define BSP_LIDAR_MAP_ZOOM_MM       550     /* 2D OLED map vertical radius in mm (+/-55 cm) */
 #define BSP_LIDAR_CLUSTER_JUMP_MM   50      /* Depth jump (mm) to separate cans ~5 cm from walls */
 #else
 #define BSP_LIDAR_MAX_DIST_MM       2500    /* Max target lock distance on 4x2 m classroom table (mm) */
@@ -39,14 +39,14 @@
 /* Close-range Can-in-Gripper Fusion (strict AND: ToF_C distance + APDS-9960 IR presence) */
 #define BSP_TOF_GRIPPER_MM           60      /* ToF_C max distance (mm) where can is at gripper mouth */
 #define BSP_APDS_PROX_GRIPPER        180     /* APDS-9960 PDATA presence threshold (0..255, well above ~40 empty) */
-#define BSP_APPROACH_ALIGN_DEG       10      /* Turn in place until heading error is within +/-10 deg */
+#define BSP_APPROACH_ALIGN_DEG       5       /* Turn in place until heading error is within +/-5 deg */
 #define BSP_APPROACH_FAST_SPEED_MM_S 140     /* Fast approach speed when can is > 30 cm away (mm/s) */
 #define BSP_APPROACH_SLOW_DIST_MM    300     /* Distance (mm) below which robot slows to gentle entry speed */
 #define BSP_APPROACH_SPEED_MM_S      70      /* Gentle close-range approach speed toward can (mm/s) */
 
 /* Adaptive ToF_C seating creep-in before clamping jaws: advance = clamp(ToF_C - target, min, max)
- * target = 12 mm -> robot advances by (ToF_C - 12 mm) so the can sits deep in the cradle without pushing */
-#define BSP_GRAB_TARGET_TOF_MM       12.0f    /* Target ToF_C distance (mm) inside jaws (e.g. 43 - 12 = +31 mm) */
+ * target = 13.5 mm -> robot advances by (ToF_C - 13.5 mm) so the can sits deep in the cradle without pushing */
+#define BSP_GRAB_TARGET_TOF_MM       13.5f    /* Target ToF_C distance (mm) inside jaws (e.g. 44 - 13.5 = +30.5 mm) */
 #define BSP_GRAB_ADVANCE_MIN_MM      15.0f    /* Minimum seating advance (mm) when already very close */
 #define BSP_GRAB_ADVANCE_MAX_MM      55.0f    /* Maximum seating advance (mm) when stopped near 60 mm */
 #define BSP_GRAB_ADVANCE_FALLBACK_MM 25.0f    /* Fallback advance (mm) if ToF_C reading is invalid */
@@ -56,7 +56,7 @@
 #define BSP_TOF_CLIFF_ENABLE        0       /* 1 = brake motors on cliff (> 150 mm), 0 = disabled */
 #define BSP_BUZZER_ENABLE           0       /* 1 = buzzer audio enabled, 0 = muted (silent) */
 #define BSP_NEOPIXEL_ENABLE         1       /* 1 = NeoPixel 12-LED ring enabled, 0 = off */
-#define BSP_NEOPIXEL_BRIGHTNESS_PCT 20      /* Global animation brightness (0..100 %, 20% = low 5V draw) */
+#define BSP_NEOPIXEL_BRIGHTNESS_PCT 50      /* Global animation brightness (0..100 %) */
 
 /* =========================================================================
  * ROBOT KINEMATICS, 2D ODOMETRY & ARENA ZONES
@@ -70,7 +70,7 @@
  * automatically to WALLS OK (auto-measures real size & start pose, no recompile needed!).
  * Larger spaces (e.g. room walls > MAX) fall back to FREE MODE (0,0) with defaults below.
  * -> For a large classroom table (e.g. 3x2 m or 4x2 m), raise MAX_X / MAX_Y & LIDAR_MAX_DIST! */
-#define BSP_WALL_AUTO_ENABLE        1       /* 1 = auto-detect bordered box/table, 0 = force FREE MODE */
+#define BSP_WALL_AUTO_ENABLE        0       /* 1 = auto-detect bordered box/table, 0 = force FREE MODE */
 #define BSP_WALL_MIN_DIST_MM        100     /* Min LiDAR distance (mm) to accept a wall */
 #define BSP_WALL_MIN_SPAN_MM        300     /* Min box/table side (30 cm) to accept walls */
 #define BSP_WALL_MAX_X_SPAN_MM      1700    /* Max table length X (1.70 m; set 3200/4200 for 3x2m or 4x2m) */
@@ -79,14 +79,14 @@
 #define BSP_ZONE_RED_X_MM           0
 #define BSP_ZONE_GREEN_X_MM         0
 #if (BSP_ARENA_TEST_BOX != 0)
-/* Default FREE MODE dimensions when no borders are seen: +/-50 cm (100 x 100 cm) */
-#define BSP_TABLE_LENGTH_MM         1000    /* Default FREE MODE length along X axis (mm) */
-#define BSP_TABLE_WIDTH_MM          1000    /* Default FREE MODE width along Y axis (mm) */
-#define BSP_TABLE_MARGIN_MM         20      /* Margin in FREE MODE (X: +/-48 cm, Y: +/-48 cm) */
+/* Default FREE MODE dimensions when no borders are seen: X +/-35 cm (70 cm), Y +/-55 cm (110 cm) */
+#define BSP_TABLE_LENGTH_MM         700     /* Default FREE MODE length along X axis (mm) */
+#define BSP_TABLE_WIDTH_MM          1100    /* Default FREE MODE width along Y axis (mm) */
+#define BSP_TABLE_MARGIN_MM         20      /* Margin in FREE MODE (X: +/-33 cm, Y: +/-53 cm) */
 
 /* Default FREE MODE sorting zones: Red = Left (-Y), Green = Right (+Y) */
-#define BSP_ZONE_RED_Y_MM           (-400)
-#define BSP_ZONE_GREEN_Y_MM         400
+#define BSP_ZONE_RED_Y_MM           (-440)
+#define BSP_ZONE_GREEN_Y_MM         440
 #define BSP_ZONE_RADIUS_MM          160     /* Default exclusion radius around each zone (mm) */
 #define BSP_ZONE_ARRIVAL_MM         110     /* Robot-center stop distance to zone (mm) */
 #define BSP_DELIVER_SPEED_MM_S      130     /* Smooth delivery speed (mm/s) */

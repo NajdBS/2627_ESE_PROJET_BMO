@@ -649,15 +649,27 @@ static void app_step_grabbing(uint32_t now) {
 static void app_step_approach(void) {
     uint16_t d = 0;
     int16_t a = 0;
+    uint16_t tof_c = bsp_get_tof_center_mm();
+    bool in_tof_capture = (tof_c > 0 && tof_c < 140);
+
     if (bsp_get_lidar_target(&d, &a)) {
-        app.locked_can_dist_mm = d;
-        app.locked_can_angle_deg = a;
+        /* Near gripper (<14 cm ToF_C), ignore LiDAR jumping to another can off to the side */
+        if (!in_tof_capture || (a >= -20 && a <= 20)) {
+            app.locked_can_dist_mm = d;
+            app.locked_can_angle_deg = a;
+        } else {
+            app.locked_can_angle_deg = 0;
+        }
+    } else if (in_tof_capture || app.locked_can_dist_mm < 170) {
+        /* Inside LiDAR blind zone (<10-12 cm): drive straight instead of steering on a stale angle */
+        app.locked_can_angle_deg = 0;
     }
+
     if (app.locked_can_angle_deg > BSP_APPROACH_ALIGN_DEG ||
         app.locked_can_angle_deg < -BSP_APPROACH_ALIGN_DEG) {
         bsp_drive_heading(0, (float)app.locked_can_angle_deg);
     } else {
-        int16_t spd = (app.locked_can_dist_mm > BSP_APPROACH_SLOW_DIST_MM)
+        int16_t spd = (!in_tof_capture && app.locked_can_dist_mm > BSP_APPROACH_SLOW_DIST_MM)
                       ? BSP_APPROACH_FAST_SPEED_MM_S
                       : BSP_APPROACH_SPEED_MM_S;
         bsp_drive_heading(spd, (float)app.locked_can_angle_deg);
@@ -1410,8 +1422,8 @@ static void app_handle_event(app_event_t *evt) {
             } else if (evt->type == EVT_LIDAR_TARGET) {
                 app_step_approach();
             } else if (evt->type == EVT_TOF_OBJECT) {
-                if (app.locked_can_angle_deg >= -BSP_APPROACH_ALIGN_DEG &&
-                    app.locked_can_angle_deg <= BSP_APPROACH_ALIGN_DEG) {
+                if (app.locked_can_angle_deg >= -(BSP_APPROACH_ALIGN_DEG + 5) &&
+                    app.locked_can_angle_deg <= (BSP_APPROACH_ALIGN_DEG + 5)) {
                     app_enter_verify_color(now, evt->data);
                 }
             } else if (evt->type == EVT_TIMER && evt->data == APP_TIMER_STATE) {
